@@ -1,0 +1,36 @@
+# Tested on CPython 3.14.4 (and 3.12). Several older pins (pydantic 2.7, SQLAlchemy 2.0.30,
+# PyMuPDF 1.24, Pillow 10, chromadb 0.5) have no Python 3.14 wheels or fail on 3.14, so these
+# are newer minimums.
+
+# ─── Web framework ────────────────────────────────────────────────────────────
+fastapi>=0.161,<1
+uvicorn[standard]>=0.54,<1
+python-multipart>=0.0.32
+
+# ─── Data validation ──────────────────────────────────────────────────────────
+pydantic>=2.14,<3
+pydantic-settings>=2.16,<3
+
+# ─── Database ─────────────────────────────────────────────────────────────────
+sqlalchemy>=2.1.6,<2.2
+alembic>=1.20,<2
+
+# ─── Task queue / caching ─────────────────────────────────────────────────────
+celery[redis]>=5.6,<6
+redis>=6.4,<7
+
+# ─── Vector store client ──────────────────────────────────────────────────────
+# Thin HTTP client only (no native hnswlib build). The version MUST match the server image
+# tag in docker-compose.yml (chromadb/chroma:1.5.9).
+chromadb-client==1.5.9
+
+# ─── HTTP client ──────────────────────────────────────────────────────────────
+httpx>=0.28,<1
+
+# ─── PDF parsing ──────────────────────────────────────────────────────────────
+pymupdf>=2.0,<3          # PyMuPDFParser: primary text-native parser
+pytesseract>=0.3.10,<1   # TesseractParser: OCR for scanned PDFs (needs the tesseract binary)
+Pillow>=13.0,<14
+
+# ─── Testing ──────────────────────────────────────────────────────────────────
+pytest>=9.1,<10

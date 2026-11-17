@@ -1,0 +1,32 @@
+# Env
+.env
+
+# Data
+data/jumpchain.db
+data/chroma/
+
+# Storage (don't commit uploaded PDFs or parsed data)
+storage/uploads/
+storage/docs/
+storage/images/
+storage/vectors/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Node
+node_modules/
+frontend/dist/
+
+# OS
+.DS_Store
+Thumbs.db
+.vscode/
