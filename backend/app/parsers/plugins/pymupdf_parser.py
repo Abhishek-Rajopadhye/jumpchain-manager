@@ -212,7 +212,6 @@ class PyMuPDFParser(BaseParser):
                     # Convert to PNG bytes via Pillow for consistent format
                     from PIL import Image as PILImage
                     img_bytes = base_image["image"]
-                    img_ext   = base_image["ext"]
 
                     pil_img = PILImage.open(io.BytesIO(img_bytes))
                     png_buf = io.BytesIO()
@@ -265,4 +264,4 @@ class PyMuPDFParser(BaseParser):
             len(pages), total_text_chars, total_images,
         )
 
-        return RawDocument(pages=pages, metadata=meta)
+        return RawDocument(pages=pages, metadata=meta, source_path=str(filepath))

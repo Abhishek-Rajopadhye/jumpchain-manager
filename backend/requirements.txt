@@ -24,6 +24,9 @@ redis>=6.4,<7
 # tag in docker-compose.yml (chromadb/chroma:1.5.9).
 chromadb-client==1.5.9
 
+# ─── Gemini (chat, vision, embeddings) ──────────────────────────────────────────
+google-genai>=3.1,<4
+
 # ─── HTTP client ──────────────────────────────────────────────────────────────
 httpx>=0.28,<1
 

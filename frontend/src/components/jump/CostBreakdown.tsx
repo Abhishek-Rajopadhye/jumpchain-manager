@@ -1,5 +1,6 @@
 import { Box, Divider, Stack, Typography } from '@mui/material'
 import { OptionState } from '../../api/jumpApi'
+import { tint } from '../../tokens'
 
 const fmt = (n: number) => (Math.round(n * 100) / 100).toString()
 
@@ -31,7 +32,7 @@ export default function CostBreakdown({ option }: { option: OptionState }) {
   return (
     <Box sx={{ py: 0.5, minWidth: 230 }} aria-label="Cost breakdown">
       {option.is_drawback ? (
-        <Row label="Taking this gives you" value={`+${fmt(ci.list_price)} ${cur}`} strong color="#81c784" />
+        <Row label="Taking this gives you" value={`+${fmt(ci.list_price)} ${cur}`} strong color={tint.gain} />
       ) : (
         <>
           <Row label="List price" value={`${fmt(ci.list_price)} ${cur}`} />
@@ -39,11 +40,11 @@ export default function CostBreakdown({ option }: { option: OptionState }) {
             <Row
               label={`${applied.label}: ${applied.via.join(', ')} selected`}
               value={`−${fmt(applied.amount)} ${cur}`}
-              color="#80deea"
+              color={tint.discount}
             />
           )}
           {unused.map((d, i) => (
-            <Row key={i} label={`${d.label} (${d.via.join(', ')}): not used, a better discount applies`} color="#9e9e9e" />
+            <Row key={i} label={`${d.label} (${d.via.join(', ')}): not used, a better discount applies`} color={tint.muted} />
           ))}
           {!option.is_free && <Divider sx={{ my: 0.5, borderColor: 'rgba(255,255,255,0.2)' }} />}
           <Row label={option.selected ? 'You paid' : 'You pay'} value={option.is_free ? 'Free' : `${fmt(youPay)} ${cur}`} strong />
@@ -55,7 +56,7 @@ export default function CostBreakdown({ option }: { option: OptionState }) {
           <Row
             label={`From the ${ci.funding.pool} stipend`}
             value={`${fmt(ci.funding.stipend_covered)} ${cur}`}
-            color="#a5d6a7"
+            color={tint.stipend}
           />
           <Row label="From the main budget" value={`${fmt(ci.funding.main)} ${cur}`} />
           <Typography variant="caption" sx={{ opacity: 0.7, display: 'block' }}>

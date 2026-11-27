@@ -12,6 +12,9 @@ class CharacterRepository(BaseRepository[Character]):
     def __init__(self, db: Session):
         super().__init__(Character, db)
 
+    def list_all(self) -> list[Character]:
+        return self.db.query(Character).order_by(Character.created_at.desc(), Character.id).all()
+
     def list_for_user(self, user_id: str) -> list[Character]:
         return (
             self.db.query(Character)

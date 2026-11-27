@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { jumpApi, JumpState, Violation } from '../api/jumpApi'
+import { errorMessage } from '../api/client'
 
 interface JumpStore {
   // State
@@ -32,8 +33,8 @@ export const useJumpStore = create<JumpStore>((set, get) => ({
     try {
       const state = await jumpApi.getState(sessionId)
       set({ state, loading: false })
-    } catch (e: any) {
-      set({ error: e.response?.data?.detail ?? 'Failed to load session', loading: false })
+    } catch (e) {
+      set({ error: errorMessage(e, 'Failed to load session'), loading: false })
     }
   },
 
@@ -46,9 +47,9 @@ export const useJumpStore = create<JumpStore>((set, get) => ({
       // Refresh full state for consistency
       const state = await jumpApi.getState(sessionId)
       set({ state, toggling: null })
-    } catch (e: any) {
+    } catch (e) {
       set({
-        error: e.response?.data?.detail ?? 'Could not toggle option',
+        error: errorMessage(e, 'Could not toggle option'),
         toggling: null,
       })
     }
@@ -62,8 +63,8 @@ export const useJumpStore = create<JumpStore>((set, get) => ({
       await jumpApi.setOrigin(sessionId, originOptionId)
       const state = await jumpApi.getState(sessionId)
       set({ state, toggling: null })
-    } catch (e: any) {
-      set({ error: e.response?.data?.detail ?? 'Could not set origin', toggling: null })
+    } catch (e) {
+      set({ error: errorMessage(e, 'Could not set origin'), toggling: null })
     }
   },
 
@@ -82,8 +83,8 @@ export const useJumpStore = create<JumpStore>((set, get) => ({
       const result = await jumpApi.complete(sessionId)
       set({ loading: false })
       return result
-    } catch (e: any) {
-      set({ error: e.response?.data?.detail ?? 'Could not complete session', loading: false })
+    } catch (e) {
+      set({ error: errorMessage(e, 'Could not complete session'), loading: false })
       return null
     }
   },

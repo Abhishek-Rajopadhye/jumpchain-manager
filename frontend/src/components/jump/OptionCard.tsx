@@ -70,7 +70,7 @@ export default function OptionCard({ option, onToggle, toggling, expandAll = fal
           <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 2 }}>
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
               <Typography variant="body2" sx={{ fontWeight: selected ? 700 : 600 }}>{title}</Typography>
-              {tags.map(t => <Chip key={t} label={t} size="small" variant="outlined" sx={{ height: 18, fontSize: 10 }} />)}
+              {tags.map(t => <Chip key={t} label={t} size="small" variant="outlined" sx={{ height: 18, fontSize: 11 }} />)}
             </Stack>
 
             <Tooltip
@@ -85,7 +85,7 @@ export default function OptionCard({ option, onToggle, toggling, expandAll = fal
                 {best && (
                   <Chip
                     label={`${best.label} · ${best.via.slice(0, 2).join(', ')}${best.via.length > 2 ? '…' : ''}`}
-                    size="small" color="secondary" sx={{ height: 20, fontSize: 10 }}
+                    size="small" color="secondary" sx={{ height: 20, fontSize: 11 }}
                   />
                 )}
                 {discounted && (

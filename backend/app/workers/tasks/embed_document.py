@@ -86,6 +86,7 @@ def embed_document_task(self, doc_id: str, llm_plugin: str):
         # Embed in batches to avoid huge single requests
         BATCH_SIZE = 16
         store = VectorStore(doc_id)
+        store.reset(embedded_with=llm_plugin)              # drop vectors of earlier parses / other embedding models
         total_upserted = 0
 
         for i in range(0, len(chunks), BATCH_SIZE):

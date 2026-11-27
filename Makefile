@@ -1,4 +1,4 @@
-.PHONY: help dev build test migrate lint clean logs shell-api shell-worker
+.PHONY: help dev build test migrate lint clean logs shell-api shell-worker restart restart-backend pull-models
 
 # ─── Variables ───────────────────────────────────────────────────────────────
 COMPOSE      = docker compose
@@ -41,6 +41,14 @@ down:  ## Stop all services
 
 restart:  ## Restart a service — usage: make restart s=api
 	$(COMPOSE) restart $(s)
+
+restart-backend:  ## Restart API + Celery worker (do this after changing backend code or .env: the worker does not hot-reload)
+	$(COMPOSE) restart $(API_SERVICE) $(WORKER_SVC)
+
+pull-models:  ## Pull the Ollama models the app uses (needs the ollama CLI on the host)
+	ollama pull $${OLLAMA_MODEL:-llama3}
+	ollama pull $${OLLAMA_EMBED_MODEL:-nomic-embed-text}
+	ollama pull $${OLLAMA_VISION_MODEL:-llama3.2-vision}
 
 logs:  ## Tail logs for all services
 	$(COMPOSE) logs -f

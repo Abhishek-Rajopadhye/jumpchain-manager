@@ -12,17 +12,19 @@ import DeleteIcon from '@mui/icons-material/Delete'
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet'
 import InventoryIcon from '@mui/icons-material/Inventory'
 import PlayArrowIcon from '@mui/icons-material/PlayArrow'
-import axios from 'axios'
+import { CharacterRow, CharacterSummary, UserRow } from '../api/jumpApi'
+import { api, errorMessage } from '../api/client'
+import { avatarColors } from '../tokens'
+import { pressable } from '../a11y'
+import ConfirmDialog from '../components/ConfirmDialog'
 
-const api = axios.create({ baseURL: '/api' })
-
-const AVATAR_COLORS = ['#7c4dff','#00bcd4','#4caf50','#ff9800','#f44336','#e91e63']
-
-function CharCard({ char, onDelete, onSelect }: { char: any; onDelete: () => void; onSelect: () => void }) {
-  const color = AVATAR_COLORS[char.name.charCodeAt(0) % AVATAR_COLORS.length]
+function CharCard({ char, onDelete, onSelect }: { char: CharacterRow; onDelete: () => void; onSelect: () => void }) {
+  const color = avatarColors[char.name.charCodeAt(0) % avatarColors.length]
+  const stats: Pick<CharacterSummary, 'completed_jumps' | 'cp_available' | 'items'> =
+    char.summary ?? { completed_jumps: 0, cp_available: 0, items: 0 }
   return (
     <Card
-      onClick={onSelect}
+      {...pressable(onSelect, { nested: true })}
       sx={{ cursor: 'pointer', transition: 'all 0.15s', '&:hover': { borderColor: alpha(color, 0.5), boxShadow: `0 0 0 1px ${alpha(color, 0.25)}` } }}
     >
       <CardContent sx={{ p: 2.5 }}>
@@ -53,7 +55,7 @@ function CharCard({ char, onDelete, onSelect }: { char: any; onDelete: () => voi
           </Tooltip>
         </Stack>
 
-        <Divider sx={{ my: 1.5, borderColor: 'rgba(255,255,255,0.06)' }} />
+        <Divider sx={{ my: 1.5, borderColor: 'divider' }} />
 
         <Stack
           direction="row"
@@ -61,9 +63,9 @@ function CharCard({ char, onDelete, onSelect }: { char: any; onDelete: () => voi
             gap: 1,
             flexWrap: "wrap"
           }}>
-          <Chip icon={<FlashOnIcon />} label="0 jumps" size="small" sx={{ fontSize: 10, height: 20 }} />
-          <Chip icon={<AccountBalanceWalletIcon />} label="0 CP" size="small" sx={{ fontSize: 10, height: 20 }} />
-          <Chip icon={<InventoryIcon />} label="0 items" size="small" sx={{ fontSize: 10, height: 20 }} />
+          <Chip icon={<FlashOnIcon />} label={`${stats.completed_jumps} ${stats.completed_jumps === 1 ? 'jump' : 'jumps'}`} size="small" sx={{ fontSize: 11, height: 20 }} />
+          <Chip icon={<AccountBalanceWalletIcon />} label={`${Math.round(stats.cp_available)} CP`} size="small" sx={{ fontSize: 11, height: 20 }} />
+          <Chip icon={<InventoryIcon />} label={`${stats.items} ${stats.items === 1 ? 'item' : 'items'}`} size="small" sx={{ fontSize: 11, height: 20 }} />
         </Stack>
 
         <Button
@@ -82,12 +84,12 @@ function CreateCharDialog({ open, onClose, onCreated }: { open: boolean; onClose
   const [name, setName]     = useState('')
   const [desc, setDesc]     = useState('')
   const [userId, setUserId] = useState('')
-  const [users, setUsers]   = useState<any[]>([])
+  const [users, setUsers]   = useState<UserRow[]>([])
   const [saving, setSaving] = useState(false)
   const [err, setErr]       = useState('')
 
   useEffect(() => {
-    if (open) api.get('/users/').then(r => {
+    if (open) api.get<UserRow[]>('/users/').then(r => {
       setUsers(r.data)
       if (r.data.length > 0) setUserId(r.data[0].id)
     })
@@ -105,8 +107,8 @@ function CreateCharDialog({ open, onClose, onCreated }: { open: boolean; onClose
     try {
       await api.post('/characters/', { user_id: uid, name: name.trim(), description: desc })
       onCreated(); onClose(); setName(''); setDesc('')
-    } catch (e: any) {
-      setErr(e.response?.data?.detail ?? 'Failed to create character')
+    } catch (e) {
+      setErr(errorMessage(e, 'Failed to create character'))
     } finally { setSaving(false) }
   }
 
@@ -144,171 +146,29 @@ function CreateCharDialog({ open, onClose, onCreated }: { open: boolean; onClose
   );
 }
 
-function CharDetailDialog({ char, open, onClose }: { char: any; open: boolean; onClose: () => void }) {
-  const navigate = useNavigate()
-  const [currencies, setCurrencies] = useState<any[]>([])
-  const [items, setItems]           = useState<any[]>([])
-  const [history, setHistory]       = useState<any>(null)
-  const [docs, setDocs]             = useState<any[]>([])
-  const [selectedDoc, setSelectedDoc] = useState('')
-  const [openingSession, setOpeningSession] = useState(false)
-
-  useEffect(() => {
-    if (!open || !char) return
-    api.get(`/characters/${char.id}/currencies`).then(r => setCurrencies(r.data))
-    api.get(`/characters/${char.id}/items`).then(r => setItems(r.data))
-    api.get(`/characters/${char.id}/history`).then(r => setHistory(r.data))
-    api.get('/documents/?status=parsed').then(r => setDocs(r.data))
-  }, [open, char])
-
-  const startJump = async () => {
-    if (!selectedDoc) return
-    setOpeningSession(true)
-    const sess = await api.post('/sessions/', { character_id: char.id, doc_id: selectedDoc })
-    setOpeningSession(false)
-    onClose()
-    navigate(`/jump/${sess.data.id}`)
-  }
-
-  if (!char) return null
-
-  return (
-    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
-      <DialogTitle component="div">
-        <Stack
-          direction="row"
-          sx={{
-            alignItems: "center",
-            gap: 2
-          }}>
-          <Avatar sx={{ bgcolor: alpha('#7c4dff', 0.2), color: 'primary.light', fontWeight: 800 }}>
-            {char.name[0].toUpperCase()}
-          </Avatar>
-          <Box>
-            <Typography variant="h6" sx={{
-              fontWeight: 700
-            }}>{char.name}</Typography>
-            <Typography variant="caption" sx={{
-              color: "text.secondary"
-            }}>{history?.completed_jumps ?? 0} jumps completed</Typography>
-          </Box>
-        </Stack>
-      </DialogTitle>
-      <DialogContent>
-        <Grid container spacing={2}>
-          {/* Currencies */}
-          <Grid size={{ xs: 12, md: 6 }}>
-            <Typography variant="subtitle2" sx={{
-              mb: 1
-            }}>Currency Wallets</Typography>
-            {currencies.length === 0
-              ? <Typography variant="body2" sx={{
-              color: "text.disabled"
-            }}>No currency earned yet.</Typography>
-              : currencies.map(c => (
-                <Box key={c.name} sx={{ mb: 1.5 }}>
-                  <Stack
-                    direction="row"
-                    sx={{
-                      justifyContent: "space-between",
-                      mb: 0.4
-                    }}>
-                    <Typography variant="caption" sx={{
-                      fontWeight: 600
-                    }}>{c.name}</Typography>
-                    <Typography variant="caption" sx={{
-                      color: "primary.main"
-                    }}>{c.available.toFixed(0)} left</Typography>
-                  </Stack>
-                  <Box sx={{ height: 6, borderRadius: 3, bgcolor: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
-                    <Box sx={{ height: '100%', width: `${Math.max(0, Math.min(100, (c.available / c.total) * 100))}%`, bgcolor: 'primary.main', borderRadius: 3 }} />
-                  </Box>
-                  <Typography variant="caption" sx={{
-                    color: "text.secondary"
-                  }}>{c.spent} spent of {c.total}</Typography>
-                </Box>
-              ))}
-          </Grid>
-
-          {/* Items */}
-          <Grid size={{ xs: 12, md: 6 }}>
-            <Typography variant="subtitle2" sx={{
-              mb: 1
-            }}>Inventory ({items.length})</Typography>
-            <Box sx={{ maxHeight: 180, overflowY: 'auto' }}>
-              {items.length === 0
-                ? <Typography variant="body2" sx={{
-                color: "text.disabled"
-              }}>No items acquired yet.</Typography>
-                : items.map(i => (
-                  <Stack
-                    key={i.id}
-                    direction="row"
-                    sx={{
-                      alignItems: "center",
-                      gap: 1,
-                      mb: 0.8
-                    }}>
-                    <InventoryIcon sx={{ fontSize: 14, color: 'text.disabled' }} />
-                    <Typography variant="body2" noWrap sx={{
-                      flex: 1
-                    }}>{i.name}</Typography>
-                    {i.quantity > 1 && <Chip label={`×${i.quantity}`} size="small" sx={{ fontSize: 10, height: 16 }} />}
-                  </Stack>
-                ))}
-            </Box>
-          </Grid>
-
-          {/* Start a jump */}
-          <Grid size={12}>
-            <Divider sx={{ mb: 2, borderColor: 'rgba(255,255,255,0.07)' }} />
-            <Typography variant="subtitle2" sx={{
-              mb: 1.5
-            }}>Start a New Jump</Typography>
-            {docs.length === 0
-              ? <Alert severity="info">Upload and parse a document first to start a jump.</Alert>
-              : (
-                <Stack
-                  direction="row"
-                  sx={{
-                    gap: 1.5,
-                    flexWrap: "wrap"
-                  }}>
-                  <Select
-                    size="small" value={selectedDoc} displayEmpty
-                    onChange={e => setSelectedDoc(e.target.value)}
-                    sx={{ minWidth: 240, flex: 1 }}
-                    renderValue={v => v ? docs.find(d => d.id === v)?.name : 'Select a document…'}
-                  >
-                    {docs.map(d => <MenuItem key={d.id} value={d.id}>{d.name}</MenuItem>)}
-                  </Select>
-                  <Button
-                    variant="contained" startIcon={openingSession ? <CircularProgress size={14} color="inherit" /> : <PlayArrowIcon />}
-                    disabled={!selectedDoc || openingSession} onClick={startJump}
-                  >
-                    Start Jump
-                  </Button>
-                </Stack>
-              )}
-          </Grid>
-        </Grid>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 export default function Characters() {
-  const [chars, setChars]       = useState<any[]>([])
+  const navigate = useNavigate()
+  const [chars, setChars]       = useState<CharacterRow[]>([])
   const [loading, setLoading]   = useState(true)
   const [createOpen, setCreateOpen] = useState(false)
-  const [detailChar, setDetailChar] = useState<any>(null)
 
-  const load = () => api.get('/characters/').then(r => setChars(r.data)).catch(() => {}).finally(() => setLoading(false))
+  const load = () => api.get<CharacterRow[]>('/characters/').then(r => setChars(r.data)).catch(() => {}).finally(() => setLoading(false))
   useEffect(() => { load() }, [])
 
-  const handleDelete = async (id: string) => {
-    await api.delete(`/characters/${id}`)
-    setChars(prev => prev.filter(c => c.id !== id))
+  const [deleteChar, setDeleteChar] = useState<CharacterRow | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteErr, setDeleteErr] = useState('')
+
+  const confirmDelete = async () => {
+    if (!deleteChar) return
+    setDeleting(true); setDeleteErr('')
+    try {
+      await api.delete(`/characters/${deleteChar.id}`)
+      setChars(prev => prev.filter(c => c.id !== deleteChar.id))
+      setDeleteChar(null)
+    } catch (e) {
+      setDeleteErr(errorMessage(e, 'Could not delete this character.'))
+    } finally { setDeleting(false) }
   }
 
   return (
@@ -353,14 +213,19 @@ export default function Characters() {
         : <Grid container spacing={2}>
             {chars.map(c => (
               <Grid key={c.id} size={{ xs: 12, sm: 6, md: 4 }}>
-                <CharCard char={c} onDelete={() => handleDelete(c.id)} onSelect={() => setDetailChar(c)} />
+                <CharCard char={c} onDelete={() => { setDeleteErr(''); setDeleteChar(c) }} onSelect={() => navigate(`/characters/${c.id}`)} />
               </Grid>
             ))}
           </Grid>
       }
 
+      <ConfirmDialog
+        open={!!deleteChar} busy={deleting} error={deleteErr}
+        title={`Delete ${deleteChar?.name ?? 'this character'}?`}
+        body="This permanently removes the character with all of their jumps, wallets and inventory. It cannot be undone."
+        onConfirm={confirmDelete} onCancel={() => setDeleteChar(null)}
+      />
       <CreateCharDialog open={createOpen} onClose={() => setCreateOpen(false)} onCreated={load} />
-      <CharDetailDialog char={detailChar} open={!!detailChar} onClose={() => setDetailChar(null)} />
     </Box>
   );
 }

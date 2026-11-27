@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -24,7 +25,9 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.database import get_db
 from app.models.documents import Document, ParsingJob
-from app.storage.file_storage import load_parsed_document, save_parsed_document, save_uploaded_pdf
+from app.storage.file_storage import (
+    images_to_pdf, is_image_filename, load_parsed_document, save_parsed_document, save_uploaded_pdf,
+)
 from app.storage.redis_cache import get_cached_document, get_parse_status
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
@@ -61,6 +64,15 @@ def _check_structurer(value: str) -> str:
     return name
 
 
+def _check_llm(value: str) -> str:
+    """Per-parse LLM provider override. Blank means 'use LLM_PLUGIN from settings' (resolved in the task)."""
+    from app.llm.base import _PLUGIN_REGISTRY
+    name = value.strip()
+    if name and name not in _PLUGIN_REGISTRY:
+        raise HTTPException(status_code=400, detail=f"Unknown LLM provider '{name}'. Choose from {list(_PLUGIN_REGISTRY)}.")
+    return name
+
+
 def _get_doc_or_404(doc_id: str, db: Session) -> Document:
     doc = db.query(Document).filter(Document.id == doc_id).first()
     if not doc:
@@ -72,38 +84,62 @@ def _get_doc_or_404(doc_id: str, db: Session) -> Document:
 
 @router.post("/upload", response_model=DocumentOut, status_code=201)
 async def upload_document(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(default=None),
+    files: list[UploadFile] = File(default=[]),
     name: str = Form(""),
     description: str = Form(""),
     doc_type: str = Form("jumpchain"),
     parser: str = Form(""),
     structurer: str = Form(""),
+    llm: str = Form(""),
     db: Session = Depends(get_db),
 ):
     """
-    Upload a PDF and enqueue a parse job.
+    Upload a PDF, or one or more images, and enqueue a parse job.
 
-    - `file`        — the PDF file
+    - `file`        — a PDF (or a single image)
+    - `files`       — one or more images (merged in the order given into one image-only PDF); a PDF
+                      may also be sent here, but a PDF cannot be combined with images
+    - `llm`         — LLM provider for structurer=llm|vision (default: settings.LLM_PLUGIN)
     - `name`        — display name (defaults to filename stem)
     - `description` — optional description
     - `doc_type`    — jumpchain | cyoa | persistent (default: jumpchain)
     - `parser`      — parser plugin override (default: settings.PARSER_PLUGIN)
     - `structurer`  — auto | layout | heuristic | llm (default: settings.STRUCTURER)
     """
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are accepted.")
+    uploads = [f for f in ([file] if file is not None else []) + list(files) if f is not None and f.filename]
+    if not uploads:
+        raise HTTPException(status_code=400, detail="Upload a PDF or one or more images.")
+    pdfs = [f for f in uploads if f.filename.lower().endswith(".pdf")]
+    images = [f for f in uploads if is_image_filename(f.filename)]
+    if len(pdfs) + len(images) != len(uploads):
+        bad = next(f.filename for f in uploads if f not in pdfs and f not in images)
+        raise HTTPException(status_code=400, detail=f"'{bad}' is not supported. Upload a PDF or image files (png, jpg, webp, gif, bmp, tiff).")
+    if pdfs and images:
+        raise HTTPException(status_code=400, detail="Upload either one PDF or a set of images, not both.")
+    if len(pdfs) > 1:
+        raise HTTPException(status_code=400, detail="Upload one PDF at a time.")
 
     parser_name = parser.strip() or settings.parser_plugin
     structurer_name = _check_structurer(structurer)
+    llm_name = _check_llm(llm)
     doc_id      = str(uuid.uuid4()).replace("-", "")[:16]
-    display_name = name.strip() or file.filename.rsplit(".", 1)[0]
+    first_name  = uploads[0].filename
+    display_name = name.strip() or first_name.rsplit(".", 1)[0]
 
     # Save file to disk
-    file_bytes = await file.read()
-    if not file_bytes:
+    blobs = [(f.filename, await f.read()) for f in uploads]
+    if any(not data for _, data in blobs):
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-    filepath = save_uploaded_pdf(file_bytes, file.filename, doc_id)
+    if images:
+        try:
+            pdf_bytes = await run_in_threadpool(images_to_pdf, blobs)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        filepath = save_uploaded_pdf(pdf_bytes, first_name.rsplit(".", 1)[0] + ".pdf", doc_id)
+    else:
+        filepath = save_uploaded_pdf(blobs[0][1], first_name, doc_id)
 
     # Create DB record
     doc = Document(
@@ -127,7 +163,7 @@ async def upload_document(
 
     # Enqueue Celery task
     from app.workers.tasks.parse_document import parse_document_task
-    parse_document_task.delay(doc_id, parser_name, structurer_name)
+    parse_document_task.delay(doc_id, parser_name, structurer_name, llm_name)
 
     return doc
 
@@ -258,11 +294,37 @@ async def set_section_stipend(doc_id: str, section_id: str, body: StipendIn, db:
             "stipend_currency": sec.stipend_currency or main, "sessions_updated": resynced}
 
 
+class BudgetIn(BaseModel):
+    amount: float = Field(ge=0, description="starting points of the document's main currency")
+
+
+@router.put("/{doc_id}/budget")
+async def set_starting_budget(doc_id: str, body: BudgetIn, db: Session = Depends(get_db)):
+    """
+    Set the starting budget of the document's main currency. Use it when the parser could not find the budget
+    statement (the parse warning says "No clear starting-budget statement found"). Applies to jumps started
+    afterwards; a jump already in progress keeps the budget it was granted.
+    """
+    _get_doc_or_404(doc_id, db)
+    parsed = load_parsed_document(doc_id)
+    if not parsed:
+        raise HTTPException(status_code=409, detail="Document has not been parsed yet.")
+    if not parsed.currencies:
+        raise HTTPException(status_code=409, detail="The document has no currency to set a budget for.")
+    parsed.currencies[0].starting_budget = round(body.amount, 4)
+    parsed.parse_warnings = [w for w in parsed.parse_warnings if "starting-budget statement" not in w]
+    save_parsed_document(parsed)
+    from app.storage.redis_cache import invalidate_document_cache
+    invalidate_document_cache(doc_id)
+    return {"currency": parsed.currencies[0].name, "starting_budget": parsed.currencies[0].starting_budget}
+
+
 @router.post("/{doc_id}/reparse", response_model=JobStatusOut, status_code=202)
 async def reparse_document(
     doc_id: str,
     parser: str = Form(""),
     structurer: str = Form(""),
+    llm: str = Form(""),
     db: Session = Depends(get_db),
 ):
     """Re-parse an existing document with a (optionally different) parser."""
@@ -273,6 +335,7 @@ async def reparse_document(
 
     parser_name = parser.strip() or settings.parser_plugin
     structurer_name = _check_structurer(structurer)
+    llm_name = _check_llm(llm)
 
     # Invalidate caches
     from app.storage.redis_cache import invalidate_document_cache
@@ -291,7 +354,7 @@ async def reparse_document(
     db.commit()
 
     from app.workers.tasks.parse_document import parse_document_task
-    parse_document_task.delay(doc_id, parser_name, structurer_name)
+    parse_document_task.delay(doc_id, parser_name, structurer_name, llm_name)
 
     return JobStatusOut(
         doc_id=doc_id, status="queued", progress_pct=0.0, error_msg=None
@@ -300,10 +363,30 @@ async def reparse_document(
 
 @router.delete("/{doc_id}", status_code=204)
 async def delete_document(doc_id: str, db: Session = Depends(get_db)):
+    """
+    Delete a document and everything derived from it (parsed JSON, extracted images, the uploaded file and
+    its vector collection). A document that characters have played, or that sits in a jumpchain or an
+    inventory, is kept: deleting it would orphan that history (and the database would refuse anyway).
+    """
     doc = _get_doc_or_404(doc_id, db)
 
+    from app.models.items import Item
+    from app.models.jumpchains import JumpchainJump
+    from app.models.sessions import JumpSession
+    played = db.query(JumpSession).filter(JumpSession.doc_id == doc_id).count()
+    chained = db.query(JumpchainJump).filter(JumpchainJump.doc_id == doc_id).count()
+    owned = db.query(Item).filter(Item.source_doc_id == doc_id).count()
+    if played or chained or owned:
+        parts = [f"{n} {what}" for n, what in ((played, "jump session(s)"), (chained, "jumpchain entr(y/ies)"), (owned, "inventory item(s)")) if n]
+        raise HTTPException(
+            status_code=409,
+            detail=f"This document is still used by {', '.join(parts)}. Abandon or delete those first.",
+        )
+
+    from app.storage.file_storage import delete_document_files
     from app.storage.redis_cache import invalidate_document_cache
     invalidate_document_cache(doc_id)
-
+    filepath = doc.filepath
     db.delete(doc)
     db.commit()
+    delete_document_files(doc_id, filepath)

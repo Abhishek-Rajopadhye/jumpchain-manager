@@ -43,7 +43,7 @@ export default function BudgetBar({ currencies, stipends = [] }: Props) {
                 <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
                   {cur.name}
                   {cur.type === 'persistent' && (
-                    <Chip label="P" size="small" sx={{ ml: 0.5, height: 14, fontSize: 9 }} />
+                    <Chip label="P" size="small" sx={{ ml: 0.5, height: 18, fontSize: 11 }} />
                   )}
                 </Typography>
                 <Typography variant="caption" sx={{ fontWeight: 700, color: `${color}.main` }}>

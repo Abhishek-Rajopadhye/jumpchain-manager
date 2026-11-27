@@ -32,7 +32,13 @@ from app.parsers.structuring.option_segmenter import segment_options
 logger = logging.getLogger(__name__)
 
 
-STRUCTURERS = ("auto", "layout", "heuristic", "llm")
+STRUCTURERS = ("auto", "layout", "heuristic", "llm", "vision")
+
+IMAGE_ONLY_MESSAGE = (
+    "This document contains only images and no text, so there is nothing to read directly. "
+    "Re-parse it with “AI vision” (a vision model reads each page; set LLM_PLUGIN=gemini and GEMINI_API_KEY, or use "
+    "Claude or an Ollama vision model). OCR cannot read most stylised CYOA artwork."
+)
 
 
 def structure_document(
@@ -51,6 +57,7 @@ def structure_document(
       layout     fonts/headings from the PDF (needs the PyMuPDF parser); fast, free, deterministic
       heuristic  regexes over plain text ("[100 CP] Name" style documents)
       llm        an LLM segments and interprets the text (scanned PDFs, unusual layouts)
+      vision     a vision model reads each page IMAGE (image-only PDFs, photos/screenshots of a CYOA)
       auto       layout if the PDF has usable formatting, else heuristic; never calls an LLM
     """
     if structurer not in STRUCTURERS:
@@ -69,6 +76,13 @@ def _dispatch(raw, doc_id, doc_name, doc_type, parser_used, structurer, llm_plug
     from app.parsers.structuring.quality import assess
 
     has_layout = any(p.marked_text for p in raw.pages)
+    image_only = (not raw.metadata.has_text) and raw.metadata.has_images
+
+    if structurer == "vision":
+        from app.parsers.structuring.vision_structurer import structure_with_vision
+        return structure_with_vision(raw, doc_id, doc_name, doc_type, parser_used, llm_plugin)
+    if image_only and structurer in ("auto", "layout", "heuristic"):
+        raise ValueError(IMAGE_ONLY_MESSAGE)
 
     def run_layout() -> ParsedDocument:
         from app.parsers.structuring.layout_structurer import parse_layout

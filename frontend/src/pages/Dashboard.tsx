@@ -11,7 +11,9 @@ import FlashOnIcon from '@mui/icons-material/FlashOn'
 import CheckCircleIcon from '@mui/icons-material/CheckCircle'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
 import PendingIcon from '@mui/icons-material/Pending'
-import { documentApi, characterApi } from '../api/jumpApi'
+import { CharacterRow, DocumentRow, JumpHistoryEntry, characterApi, documentApi } from '../api/jumpApi'
+import { brand, docStatusColor, signal, surface } from '../tokens'
+import { pressable } from '../a11y'
 
 function StatCard({ label, value, icon, color, sub }: {
   label: string; value: string | number; icon: React.ReactNode; color: string; sub?: string
@@ -28,7 +30,7 @@ function StatCard({ label, value, icon, color, sub }: {
             mb: 1.5
           }}>
           <Box sx={{ color, display: 'flex' }}>{icon}</Box>
-          {sub && <Chip label={sub} size="small" sx={{ fontSize: 10, height: 18, bgcolor: alpha(color, 0.15), color }} />}
+          {sub && <Chip label={sub} size="small" sx={{ fontSize: 11, height: 18, bgcolor: alpha(color, 0.15), color }} />}
         </Stack>
         <Typography
           variant="h4"
@@ -58,15 +60,15 @@ function ChainTimeline({ jumps }: { jumps: { label: string; status: string }[] }
               <Box sx={{
                 width: 44, height: 2, flexShrink: 0,
                 background: j.status === 'completed'
-                  ? 'linear-gradient(90deg, #7c4dff, #00bcd4)'
-                  : 'rgba(255,255,255,0.08)',
+                  ? `linear-gradient(90deg, ${brand.primary}, ${brand.secondary})`
+                  : surface.track,
               }} />
             )}
             <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1 }}>
               <Box sx={{
                 width: 42, height: 42, borderRadius: '50%', border: '2px solid',
                 borderColor: j.status === 'completed' ? 'primary.main' : j.status === 'in_progress' ? 'secondary.main' : 'divider',
-                bgcolor: j.status === 'completed' ? alpha('#7c4dff', 0.2) : j.status === 'in_progress' ? alpha('#00bcd4', 0.15) : 'transparent',
+                bgcolor: j.status === 'completed' ? alpha(brand.primary, 0.2) : j.status === 'in_progress' ? alpha(brand.secondary, 0.15) : 'transparent',
                 display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
                 boxShadow: j.status === 'completed' ? '0 0 16px rgba(124,77,255,0.45)' : j.status === 'in_progress' ? '0 0 16px rgba(0,188,212,0.35)' : 'none',
               }}>
@@ -93,12 +95,11 @@ function ChainTimeline({ jumps }: { jumps: { label: string; status: string }[] }
   );
 }
 
-function DocRow({ doc, onClick }: { doc: any; onClick: () => void }) {
-  const COLOR: Record<string, string> = { parsed: '#4caf50', parsing: '#ff9800', pending: '#8892a4', failed: '#f44336' }
-  const c = COLOR[doc.status] ?? '#8892a4'
+function DocRow({ doc, onClick }: { doc: DocumentRow; onClick: () => void }) {
+  const c = docStatusColor[doc.status] ?? signal.idle
   return (
-    <Box onClick={onClick} sx={{ display: 'flex', alignItems: 'center', gap: 2, p: 1.5, borderRadius: 2, cursor: 'pointer', '&:hover': { bgcolor: 'rgba(255,255,255,0.04)' } }}>
-      <Box sx={{ width: 34, height: 34, borderRadius: '8px', bgcolor: alpha('#7c4dff', 0.15), display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+    <Box {...pressable(onClick)} sx={{ display: 'flex', alignItems: 'center', gap: 2, p: 1.5, borderRadius: 2, cursor: 'pointer', '&:hover': { bgcolor: surface.faint } }}>
+      <Box sx={{ width: 34, height: 34, borderRadius: '8px', bgcolor: alpha(brand.primary, 0.15), display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
         <LibraryBooksIcon sx={{ fontSize: 16, color: 'primary.light' }} />
       </Box>
       <Box
@@ -113,35 +114,46 @@ function DocRow({ doc, onClick }: { doc: any; onClick: () => void }) {
           color: "text.secondary"
         }}>{doc.doc_type}</Typography>
       </Box>
-      <Chip label={doc.status} size="small" sx={{ fontSize: 10, height: 18, bgcolor: alpha(c, 0.15), color: c }} />
+      <Chip label={doc.status} size="small" sx={{ fontSize: 11, height: 18, bgcolor: alpha(c, 0.15), color: c }} />
     </Box>
   );
 }
 
 export default function Dashboard() {
   const navigate = useNavigate()
-  const [docs, setDocs]     = useState<any[]>([])
-  const [chars, setChars]   = useState<any[]>([])
+  const [docs, setDocs]     = useState<DocumentRow[]>([])
+  const [chars, setChars]   = useState<CharacterRow[]>([])
+  const [chain, setChain] = useState<JumpHistoryEntry[]>([])
+  const [chainOwner, setChainOwner] = useState('')
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    let cancelled = false
     Promise.all([documentApi.list(), characterApi.list()])
-      .then(([d, c]) => { setDocs(d); setChars(c) })
+      .then(async ([d, c]) => {
+        if (cancelled) return
+        setDocs(d); setChars(c)
+        // The chain shown is the most recently created character's real jump history.
+        const featured = [...c].sort((a, b) => (b.created_at > a.created_at ? 1 : -1))[0]
+        if (featured) {
+          try {
+            const ov = await characterApi.getOverview(featured.id)
+            if (!cancelled) { setChain(ov.jumps ?? []); setChainOwner(ov.character.name) }
+          } catch { /* the rest of the dashboard still works */ }
+        }
+      })
       .catch(() => {})
-      .finally(() => setLoading(false))
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
   }, [])
 
   const parsedDocs  = docs.filter(d => d.status === 'parsed').length
   const pendingDocs = docs.filter(d => ['pending', 'parsing'].includes(d.status)).length
   const recentDocs  = [...docs].sort((a, b) => (b.created_at > a.created_at ? 1 : -1)).slice(0, 5)
 
-  const demoChain = [
-    { label: 'Generic Hub',    status: 'completed'   },
-    { label: 'Worm',           status: 'completed'   },
-    { label: 'Fate/Stay Night',status: 'in_progress' },
-    { label: 'My Hero Academia', status: 'upcoming'  },
-    { label: 'One Piece',      status: 'upcoming'    },
-  ]
+  const totalJumps  = chars.reduce((n, c) => n + (c.summary?.completed_jumps ?? 0), 0)
+  const timeline    = chain.map(j => ({ label: j.document_name, status: j.status }))
+  const doneInChain = chain.filter(j => j.status === 'completed').length
 
   if (loading) return (
     <Box
@@ -173,10 +185,10 @@ export default function Dashboard() {
         mb: 3
       }}>
         {[
-          { label: 'Documents',  value: docs.length,  icon: <LibraryBooksIcon />, color: '#7c4dff', sub: pendingDocs > 0 ? `${pendingDocs} processing` : undefined },
-          { label: 'Parsed',     value: parsedDocs,   icon: <CheckCircleIcon />,  color: '#4caf50' },
-          { label: 'Characters', value: chars.length, icon: <PeopleIcon />,       color: '#00bcd4' },
-          { label: 'Jumps',      value: 0,            icon: <FlashOnIcon />,      color: '#ff9800' },
+          { label: 'Documents',  value: docs.length,  icon: <LibraryBooksIcon />, color: brand.primary, sub: pendingDocs > 0 ? `${pendingDocs} processing` : undefined },
+          { label: 'Parsed',     value: parsedDocs,   icon: <CheckCircleIcon />,  color: signal.ok },
+          { label: 'Characters', value: chars.length, icon: <PeopleIcon />,       color: brand.secondary },
+          { label: 'Jumps',      value: totalJumps,            icon: <FlashOnIcon />,      color: signal.warn },
         ].map(s => (
           <Grid key={s.label} size={{ xs: 6, sm: 3 }}>
             <StatCard {...s} />
@@ -200,7 +212,9 @@ export default function Dashboard() {
                   <Typography variant="caption" sx={{
                     color: "text.secondary"
                   }}>
-                    {chars.length === 0 ? 'Create a character to begin your chain' : 'Jump 3 of 5 in progress'}
+                    {chars.length === 0 ? 'Create a character to begin your chain'
+                      : chain.length === 0 ? `${chainOwner} has not started a jump yet`
+                      : `${chainOwner}: ${doneInChain} of ${chain.length} jump${chain.length !== 1 ? 's' : ''} completed`}
                   </Typography>
                 </Box>
                 <Button size="small" variant="outlined" onClick={() => navigate('/characters')}>Manage</Button>
@@ -215,7 +229,12 @@ export default function Dashboard() {
                       }}>No active chain yet.</Typography>
                     <Button variant="contained" startIcon={<AddIcon />} onClick={() => navigate('/characters')}>Create Character</Button>
                   </Box>
-                : <ChainTimeline jumps={demoChain} />}
+                : chain.length === 0
+                  ? <Box sx={{ textAlign: 'center', py: 3 }}>
+                      <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>No jumps yet.</Typography>
+                      <Button variant="contained" onClick={() => navigate('/characters')}>Start a jump</Button>
+                    </Box>
+                  : <ChainTimeline jumps={timeline} />}
             </CardContent>
           </Card>
         </Grid>
@@ -256,11 +275,11 @@ export default function Dashboard() {
               }}>Quick Actions</Typography>
               <Stack spacing={1}>
                 {[
-                  { label: 'Upload a document',    sub: 'Add a CYOA PDF',              icon: <LibraryBooksIcon />,  path: '/library',    color: '#7c4dff' },
-                  { label: 'Create a character',   sub: 'Start a new jumper identity', icon: <PeopleIcon />,        path: '/characters', color: '#00bcd4' },
-                  { label: 'AI build assistant',   sub: 'Get a suggested build',       icon: <AutoAwesomeIcon />,   path: '/ai',         color: '#ff9800' },
+                  { label: 'Upload a document',    sub: 'Add a CYOA PDF',              icon: <LibraryBooksIcon />,  path: '/library',    color: brand.primary },
+                  { label: 'Create a character',   sub: 'Start a new jumper identity', icon: <PeopleIcon />,        path: '/characters', color: brand.secondary },
+                  { label: 'AI build assistant',   sub: 'Get a suggested build',       icon: <AutoAwesomeIcon />,   path: '/ai',         color: signal.warn },
                 ].map(a => (
-                  <Box key={a.path} onClick={() => navigate(a.path)} sx={{
+                  <Box key={a.path} {...pressable(() => navigate(a.path))} sx={{
                     display: 'flex', alignItems: 'center', gap: 2, p: 1.5, borderRadius: 2,
                     cursor: 'pointer', border: '1px solid transparent', transition: 'all 0.15s',
                     '&:hover': { bgcolor: alpha(a.color, 0.08), borderColor: alpha(a.color, 0.2) },

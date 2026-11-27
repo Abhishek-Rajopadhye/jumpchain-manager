@@ -183,7 +183,7 @@ def play(monkeypatch):
             db.close()
 
     fastapi_app.dependency_overrides[get_db] = _db
-    monkeypatch.setattr("app.api.routes.jump.load_doc_for_engine", lambda _id: doc)
+    monkeypatch.setattr("app.services.jump_service.load_doc_for_engine", lambda _id: doc)
     monkeypatch.setattr("app.engine.doc_loader.load_doc_for_engine", lambda _id: doc)
     monkeypatch.setattr("app.storage.file_storage.load_parsed_document", lambda _id: doc)
     monkeypatch.setattr("app.api.routes.documents.load_parsed_document", lambda _id: doc)
@@ -303,6 +303,18 @@ class TestStipendFlow:
             expected = 1000 + granted - spent_other - max(0.0, spent_items - 400)
             assert play.cp == pytest.approx(expected), sels
             assert play.cp >= -1e-9
+
+
+class TestBudgetEditing:
+    def test_set_budget_changes_the_next_jump_and_clears_the_warning(self, play):
+        play.doc_.parse_warnings = ["No clear starting-budget statement found; assumed 1000 CP.", "something else"]
+        r = play.client.put("/api/documents/sd/budget", json={"amount": 700})
+        assert r.status_code == 200 and r.json() == {"currency": "CP", "starting_budget": 700.0}
+        assert play.doc_.currencies[0].starting_budget == 700 and play.doc_.parse_warnings == ["something else"]
+
+    def test_bad_input_and_unknown_document(self, play):
+        assert play.client.put("/api/documents/sd/budget", json={"amount": -1}).status_code == 422
+        assert play.client.put("/api/documents/missing/budget", json={"amount": 5}).status_code == 404
 
 
 class TestStipendEditing:

@@ -1,21 +1,23 @@
 import { useEffect, useState } from 'react'
 import {
-  Alert, Box, Button, Chip, CircularProgress,
+  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, CircularProgress,
   Divider, MenuItem, Select, Stack, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import SendIcon from '@mui/icons-material/Send'
 import SmartToyIcon from '@mui/icons-material/SmartToy'
 import LinkIcon from '@mui/icons-material/Link'
-import axios from 'axios'
-import { aiApi, AISource } from '../api/jumpApi'
-
-const api = axios.create({ baseURL: '/api' })
+import { AISource, CharacterRow, DocumentRow, RETRIEVAL_MODES, RetrievalInfo, RetrievalMode, aiApi } from '../api/jumpApi'
+import RetrievalLab from '../components/RetrievalLab'
+import { api, errorMessage } from '../api/client'
+import { brand, signal, surface } from '../tokens'
 
 interface Message {
   role: 'user' | 'assistant'
   text: string
   sources?: AISource[]
+  retrieval?: RetrievalInfo
   error?: boolean
 }
 
@@ -31,17 +33,19 @@ export default function AIAssistant() {
   const [input, setInput]         = useState('')
   const [loading, setLoading]     = useState(false)
   const [model, setModel]         = useState('ollama')
-  const [docs, setDocs]           = useState<any[]>([])
-  const [chars, setChars]         = useState<any[]>([])
+  const [mode, setMode]           = useState<RetrievalMode>('graph')
+  const [labOpen, setLabOpen]     = useState(false)
+  const [docs, setDocs]           = useState<DocumentRow[]>([])
+  const [chars, setChars]         = useState<CharacterRow[]>([])
   const [selectedDoc, setSelectedDoc]   = useState('')
   const [selectedChar, setSelectedChar] = useState('')
 
   useEffect(() => {
-    api.get('/documents/?status=parsed').then(r => {
+    api.get<DocumentRow[]>('/documents/?status=parsed').then(r => {
       setDocs(r.data)
       if (r.data.length > 0) setSelectedDoc(r.data[0].id)
     })
-    api.get('/characters/').then(r => setChars(r.data))
+    api.get<CharacterRow[]>('/characters/').then(r => setChars(r.data))
   }, [])
 
   const send = async (text: string) => {
@@ -57,12 +61,12 @@ export default function AIAssistant() {
     setLoading(true)
     try {
       const char = chars.find(c => c.id === selectedChar)
-      const result = await aiApi.build(text.trim(), [selectedDoc], selectedChar || undefined, char?.name, model)
-      setMessages(prev => [...prev, { role: 'assistant', text: result.response, sources: result.sources }])
-    } catch (e: any) {
+      const result = await aiApi.build(text.trim(), [selectedDoc], selectedChar || undefined, char?.name, model, mode)
+      setMessages(prev => [...prev, { role: 'assistant', text: result.response, sources: result.sources, retrieval: result.retrieval }])
+    } catch (e) {
       setMessages(prev => [...prev, {
         role: 'assistant',
-        text: e.response?.data?.detail ?? 'Something went wrong reaching the AI provider. Check your Settings configuration.',
+        text: errorMessage(e, 'Something went wrong reaching the AI provider. Check your Settings configuration.'),
         error: true,
       }])
     } finally {
@@ -101,6 +105,12 @@ export default function AIAssistant() {
             <MenuItem value="claude">Claude</MenuItem>
             <MenuItem value="gemini">Gemini</MenuItem>
           </Select>
+          <Tooltip title="How the assistant finds the options it reads before answering. Graph adds prerequisites, rules and structure to similarity search.">
+            <Select size="small" value={mode} onChange={e => setMode(e.target.value as RetrievalMode)} sx={{ minWidth: 130 }} inputProps={{ 'aria-label': 'Retrieval mode' }}>
+              {RETRIEVAL_MODES.map(m => <MenuItem key={m} value={m}>Retrieval: {m}</MenuItem>)}
+            </Select>
+          </Tooltip>
+          <Button size="small" variant="outlined" disabled={!selectedDoc} onClick={() => setLabOpen(true)}>Retrieval lab</Button>
         </Stack>
       </Stack>
 
@@ -163,8 +173,8 @@ export default function AIAssistant() {
                   sx={{
                     fontSize: 12, height: 'auto', py: 0.8, px: 0.5,
                     whiteSpace: 'normal', maxWidth: 380, lineHeight: 1.4,
-                    bgcolor: alpha('#7c4dff', 0.1), border: '1px solid', borderColor: alpha('#7c4dff', 0.25),
-                    '&:hover': { bgcolor: alpha('#7c4dff', 0.18) },
+                    bgcolor: alpha(brand.primary, 0.1), border: '1px solid', borderColor: alpha(brand.primary, 0.25),
+                    '&:hover': { bgcolor: alpha(brand.primary, 0.18) },
                   }}
                 />
               ))}
@@ -175,22 +185,38 @@ export default function AIAssistant() {
         {messages.map((m, i) => (
           <Box key={i} sx={{ display: 'flex', justifyContent: m.role === 'user' ? 'flex-end' : 'flex-start' }}>
             {m.role === 'assistant' && (
-              <Box sx={{ width: 28, height: 28, borderRadius: '50%', bgcolor: alpha(m.error ? '#f44336' : '#7c4dff', 0.2), display: 'flex', alignItems: 'center', justifyContent: 'center', mr: 1.5, mt: 0.5, flexShrink: 0 }}>
+              <Box sx={{ width: 28, height: 28, borderRadius: '50%', bgcolor: alpha(m.error ? signal.error : brand.primary, 0.2), display: 'flex', alignItems: 'center', justifyContent: 'center', mr: 1.5, mt: 0.5, flexShrink: 0 }}>
                 <SmartToyIcon sx={{ fontSize: 15, color: m.error ? 'error.main' : 'primary.light' }} />
               </Box>
             )}
             <Box sx={{ maxWidth: '78%' }}>
               <Box sx={{
                 px: 2, py: 1.5, borderRadius: 2,
-                bgcolor: m.role === 'user' ? alpha('#7c4dff', 0.18) : m.error ? alpha('#f44336', 0.08) : 'rgba(255,255,255,0.04)',
+                bgcolor: m.role === 'user' ? alpha(brand.primary, 0.18) : m.error ? alpha(signal.error, 0.08) : surface.faint,
                 border: '1px solid',
-                borderColor: m.role === 'user' ? alpha('#7c4dff', 0.3) : m.error ? alpha('#f44336', 0.25) : 'rgba(255,255,255,0.07)',
+                borderColor: m.role === 'user' ? alpha(brand.primary, 0.3) : m.error ? alpha(signal.error, 0.25) : 'rgba(255,255,255,0.07)',
                 whiteSpace: 'pre-wrap',
               }}>
                 <Typography variant="body2" sx={{
                   lineHeight: 1.65
                 }}>{m.text}</Typography>
               </Box>
+
+              {m.retrieval && (m.retrieval.notes.length > 0 || m.retrieval.facts.length > 0) && (
+                <Accordion disableGutters elevation={0} sx={{ mt: 1, border: '1px solid', borderColor: 'divider', borderRadius: '8px !important', '&:before': { display: 'none' } }}>
+                  <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ minHeight: 32, '& .MuiAccordionSummary-content': { my: 0.5 } }}>
+                    <Typography variant="caption">
+                      How this was grounded: {m.retrieval.mode}{m.retrieval.mode !== m.retrieval.requested_mode ? ` (asked for ${m.retrieval.requested_mode})` : ''} · {m.sources?.length ?? 0} options · {m.retrieval.facts.length} rules
+                      {m.retrieval.timings_ms.llm ? ` · model ${Math.round(m.retrieval.timings_ms.llm / 100) / 10}s` : ''}
+                    </Typography>
+                  </AccordionSummary>
+                  <AccordionDetails sx={{ pt: 0 }}>
+                    {m.retrieval.notes.map((n, k) => <Alert key={k} severity="warning" sx={{ mb: 0.5, py: 0 }}>{n}</Alert>)}
+                    {m.retrieval.facts.length > 0 && <Typography variant="overline">Rules the model was given</Typography>}
+                    {m.retrieval.facts.map((f, k) => <Typography key={k} variant="caption" sx={{ display: 'block' }}>{f}</Typography>)}
+                  </AccordionDetails>
+                </Accordion>
+              )}
 
               {m.sources && m.sources.length > 0 && (
                 <Stack
@@ -201,12 +227,12 @@ export default function AIAssistant() {
                     flexWrap: "wrap"
                   }}>
                   {m.sources.map((s, j) => (
-                    <Tooltip key={j} title={`${s.section_title} · via ${s.retrieval_method} search`}>
+                    <Tooltip key={j} title={`${s.section_title} · ${s.reason ? s.reason + ' · ' : ''}via ${s.retrieval_method}`}>
                       <Chip
                         icon={<LinkIcon sx={{ fontSize: 11 }} />}
                         label={s.option_title}
                         size="small"
-                        sx={{ fontSize: 10, height: 20, bgcolor: 'rgba(255,255,255,0.04)' }}
+                        sx={{ fontSize: 11, height: 20, bgcolor: surface.faint }}
                       />
                     </Tooltip>
                   ))}
@@ -218,17 +244,17 @@ export default function AIAssistant() {
 
         {loading && (
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-            <Box sx={{ width: 28, height: 28, borderRadius: '50%', bgcolor: alpha('#7c4dff', 0.2), display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Box sx={{ width: 28, height: 28, borderRadius: '50%', bgcolor: alpha(brand.primary, 0.2), display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <SmartToyIcon sx={{ fontSize: 15, color: 'primary.light' }} />
             </Box>
-            <Box sx={{ px: 2, py: 1.5, borderRadius: 2, bgcolor: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' }}>
+            <Box sx={{ px: 2, py: 1.5, borderRadius: 2, bgcolor: surface.faint, border: `1px solid ${surface.hairline}` }}>
               <CircularProgress size={14} />
             </Box>
           </Box>
         )}
       </Box>
 
-      <Divider sx={{ mb: 2, borderColor: 'rgba(255,255,255,0.07)' }} />
+      <Divider sx={{ mb: 2, borderColor: 'divider' }} />
       <Stack direction="row" sx={{
         gap: 1.5
       }}>
@@ -247,6 +273,8 @@ export default function AIAssistant() {
           <SendIcon fontSize="small" />
         </Button>
       </Stack>
+      <RetrievalLab open={labOpen} onClose={() => setLabOpen(false)} docId={selectedDoc} docName={docs.find(d => d.id === selectedDoc)?.name ?? ''}
+        llmPlugin={model} initialQuery={[...messages].reverse().find(m => m.role === 'user')?.text} />
     </Box>
   );
 }

@@ -1,346 +1,506 @@
-# ⚡ Jumpchain / CYOA Management Platform
+# Jumpchain Manager
 
-A full-stack platform for working with Jumpchain and CYOA (Choose Your Own Adventure) documents. Upload a CYOA PDF, have it parsed into structured data, build characters against the document's budget and rules, track them across a chain of jumps, and get AI build advice grounded in the document itself.
+Build characters for Jumpchain and CYOA documents without a spreadsheet.
 
----
+Upload a jump document (a PDF or a set of page images). The app reads it into structured options, tracks your points as you pick perks, items and drawbacks, enforces the document's own rules, keeps a history of every jump a character has taken, draws the document's rules as a graph, and can answer build questions with an AI assistant that reads the same rules you do.
 
-## What it does
+It runs on your machine. Documents, characters and history stay in a local SQLite file and a local folder. The AI can be a local model through Ollama or a hosted one (Gemini, Claude) if you add a key.
 
-| Capability | Summary |
-|---|---|
-| **PDF parsing** | Upload a CYOA PDF. A pluggable parser extracts text and images, then a three-stage pipeline detects currencies, sections, and individual options (cost, requirements, quantity limits, drawback flags). |
-| **Character & chain management** | Create characters, group jumps into jumpchains, and track currency wallets and inventory across jumps. |
-| **Interactive jump builder** | Select perks, items, and drawbacks with live budget tracking. A rule engine enforces budget, prerequisites, incompatibilities, and quantity caps on every toggle. |
-| **AI build assistant** | Ask for build suggestions or critique a build in progress. Answers are grounded in retrieved options from your parsed documents (RAG), with source citations. |
+## Contents
 
----
+- [What you can do](#what-you-can-do)
+- [Quick start](#quick-start)
+- [A tour of the app](#a-tour-of-the-app)
+- [How documents are read](#how-documents-are-read)
+- [Knowledge graph and retrieval](#knowledge-graph-and-retrieval)
+- [Configuration](#configuration)
+- [Architecture](#architecture)
+- [Development](#development)
+- [API overview](#api-overview)
+- [Troubleshooting](#troubleshooting)
+- [Known limitations](#known-limitations)
+- [Roadmap](#roadmap)
 
-## Architecture
+## What you can do
 
+| | |
+| --- | --- |
+| **Read a document** | Upload a text PDF, a scanned PDF, an image-only PDF, or several page images. A pluggable parser extracts the text, a structurer finds the options, and you get costs, discounts, requirements, restrictions and stipends as data. |
+| **Build a character** | Pick options with live budgets. Every pick is checked against the rules: budget, prerequisites, conflicts, "only for X" restrictions, quantity limits. Hover a price to see exactly what changed it. |
+| **Keep a history** | Complete a jump and its picks, spending and items are filed on the character. Each character has a page with their jump history, all perks, inventory and wallets. |
+| **See the rules as a graph** | Prerequisite chains, conflicts, who gets what for free. Find loops that can never be bought and rules the parser could not link. |
+| **Ask for advice** | An assistant that retrieves the relevant options (and the rules that connect them) before answering. Four retrieval modes you can compare side by side. |
+
+## Quick start
+
+### With Docker (recommended)
+
+You need Docker with Compose v2, `make`, and the `sqlite3` command line tool. For a local AI, install [Ollama](https://ollama.com) on the host.
+
+```bash
+cd jumpchain/
+make env            # creates .env from .env.example
+# edit .env: set LLM_PLUGIN, and ANTHROPIC_API_KEY or GEMINI_API_KEY if you use a hosted model
+make pull-models    # Ollama only: pulls the chat, embedding and vision models
+make dev            # creates the database, builds and starts everything
 ```
-┌────────────┐      ┌─────────────────────────────────────────────┐
-│  Frontend  │ ───▶ │  FastAPI  (REST, rule engine, repositories) │
-│ React+MUI  │      └───────┬───────────────┬──────────────┬──────┘
-└────────────┘              │               │              │
-                       ┌────▼────┐    ┌─────▼─────┐  ┌─────▼─────┐
-                       │ SQLite  │    │   Redis   │  │ ChromaDB  │
-                       │ (state) │    │cache+queue│  │ (vectors) │
-                       └─────────┘    └─────┬─────┘  └─────▲─────┘
-                                            │              │
-                                      ┌─────▼──────────────┴─────┐
-                                      │  Celery worker           │
-                                      │  parse → embed pipeline  │
-                                      └──────────────────────────┘
+
+| Service | URL |
+| --- | --- |
+| App | <http://localhost:5173> |
+| API docs (Swagger) | <http://localhost:8000/docs> |
+| API health | <http://localhost:8000/health> |
+
+On Linux, `host.docker.internal` may not resolve. Add `extra_hosts: ["host.docker.internal:host-gateway"]` to the `api` and `celery-worker` services, or point `OLLAMA_BASE_URL` at your host's IP.
+
+After the first start, open **Settings**. It shows which services are up and which Ollama models are still missing.
+
+### Without Docker
+
+You need Python 3.12 or newer, Node 22.12 or newer, and Redis. ChromaDB is optional: without it the assistant uses keyword search.
+
+```bash
+# one-time setup
+python -m venv backend/.venv && source backend/.venv/bin/activate
+pip install -r backend/requirements.txt
+cp .env.example backend/.env           # the backend reads .env from its own folder; edit it, see below
+sqlite3 data/jumpchain.db < data/init.sql
+(cd frontend && npm ci)
+
+# run (three terminals)
+cd backend && uvicorn app.main:app --reload --port 8000                      # API
+cd backend && celery -A app.workers.celery_app worker --loglevel=info        # parsing and embedding run here
+cd frontend && VITE_PROXY_TARGET=http://localhost:8000 npm run dev           # http://localhost:5173
 ```
 
-**Request flow for a new document:**
-`Upload PDF` → `parse_document_task` (parser plugin → structuring pipeline → JSON in `storage/docs/`, cached in Redis) → `embed_document_task` (one chunk per option → ChromaDB collection `doc_<id>`).
+Start Redis first (`redis-server`). In `backend/.env`, replace the container paths with ones relative to `backend/`:
 
-### Plugin layers
+``` plaintext
+DATABASE_URL=sqlite:///../data/jumpchain.db
+STORAGE_PATH=../storage
+UPLOADS_PATH=../storage/uploads
+DOCS_PATH=../storage/docs
+IMAGES_PATH=../storage/images
+REDIS_URL=redis://localhost:6379/0
+CHROMA_URL=http://localhost:8001
+OLLAMA_BASE_URL=http://localhost:11434
+```
 
-Both the parsers and the LLM providers are loaded by name from a registry, so adding a new one means adding a single class.
+(A single `make local-dev` for this is on the [roadmap](#roadmap).)
 
-| Layer | Plugins | Notes |
-|---|---|---|
-| **PDF parsers** (`app/parsers/plugins/`) | `pymupdf`, `tesseract` | `gemini_vision` and `llama_parse` are registered stubs and raise `NotImplementedError`. |
-| **LLM providers** (`app/llm/plugins/`) | `ollama`, `claude`, `gemini` | `openai` is a registered stub. Claude has no embeddings API, so RAG falls back to keyword retrieval when it is selected. |
+### First run
 
----
+1. **Library**: upload a PDF. Wait for the status to become **Parsed**, then open it and read the warnings (see [Reading the parse warnings](#reading-the-parse-warnings)).
+2. **Characters**: create a character. A default user is created for you.
+3. Open the character, choose the parsed document, **Start Jump**.
+4. Pick options in the builder. The sparkle icon asks the AI to critique your build. **Complete Jump** files it on the character.
+5. **Graph** and **AI** work on any parsed document.
 
-## Building a character
+## A tour of the app
 
-In the jump builder every option is a full-width row:
+**Library.** Upload, re-parse, delete. The upload dialog takes one PDF or several images (merged in the order you choose, so a pile of screenshots becomes one document). Choose how options are found (the *structurer*) and, for AI structurers, which provider. Open a document to see every parsed option, the budget and stipends, and the warnings. The pencil next to the budget fixes a budget the parser could not find; the pencil on a section sets a stipend. A document that characters have played cannot be deleted until those jumps are gone.
 
-- **Descriptions are always visible** under the option's name. Long ones are clamped to three lines with a *Show more* link, and **Expand all descriptions** shows everything. The filter box searches names *and* descriptions.
-- **Hover a price to see what is modifying it**: the list price, which discount applied and which selected option unlocked it (e.g. "Free: Squaddie selected"), what you pay, any other discounts you could unlock by choosing something else, and how it would be funded (see stipends). Drawbacks explain that they give points. Selected options show what you actually paid.
-- **Locked options say why** ("Requires X", "Only available to: Squaddie", "Not enough CP…").
-- **Discounts** come from the options you have chosen in any origin-type section (race, rank, branch, division…). They don't stack; the best one applies.
+**Jump builder.** Every option is a full-width row with its description. A long description is clamped with *Show more*. Hover a price to see the list price, which discount applied and which option unlocked it, what you actually pay, and where a stipend covers part of it. Locked options say why ("Requires X", "Only available to: Y", "Not enough CP"). Discounts come from the origin-type options you have chosen (race, rank, branch, and so on) and do not stack: the best one applies.
 
-### Category stipends
+*Category stipends* are points that can only be spent in one section ("400 CP to spend in this section"). They are used before the main budget. The budget is derived from your selections rather than the order you clicked, so removing a stipend-funded item moves your other purchases onto the stipend and refunds the main budget.
 
-Some documents give points that can only be spent in one category, e.g. "You get a 400 CP stipend to spend in this section". The parser detects these (`stipend` on the section) and the builder tracks them:
+**Characters.** Cards show completed jumps, available CP and inventory size. The character page has an overview with wallets and the latest jump, a history of every jump (dates, spent and gained points, every pick grouped by section with its description, and a *Continue* button for jumps in progress), a filterable list of all perks across jumps, and the inventory. Completing a jump moves selections from items, companions, warehouse and transport sections into the inventory.
 
-- The stipend is spent **first** on that section's options; once it runs out, purchases use the **main budget**. The budget bar and each section header show what is left.
-- It is derived from what you have selected, not from the order you clicked, so removing a stipend-funded item moves your other purchases onto the stipend, and the main budget is refunded accordingly.
-- A stipend only covers options in its own currency, and applies to the discounted price.
-- If a document words it unusually (or the parser missed it), open the document in the Library, expand the section and use the pencil icon to set or clear the stipend. Sessions already in progress are re-balanced.
+**Graph.** One document's options as nodes, rules as edges. See [Knowledge graph and retrieval](#knowledge-graph-and-retrieval).
 
----
+**AI.** Ask for a build, a critique, or an explanation. Under each answer, *How this was grounded* lists the rules the model was given and any fallback that happened. The **Retrieval lab** runs one question through several retrieval modes without calling a model, and can score the modes.
 
-## How parsing works
+**Settings.** Read-only. Service health, the effective configuration, whether each API key is set, and which Ollama models are pulled. Change values in `.env` and run `make restart-backend`.
 
-A PDF becomes individual options in two steps: **extract** the text, then **structure** it.
+## How documents are read
 
-1. **Extract** (parser plugin). PyMuPDF keeps the PDF's formatting as lightweight markers: `# ` for headings, `## ` for sub-headings such as "100 CP Perks", `**bold**` for option names. CYOA authors almost always mark option titles with bold type, and plain-text extraction throws that away, which is why plain text alone finds so few options.
-2. **Structure** (structurer). Chosen per document at upload or re-parse (or `STRUCTURER` in `.env`):
+A PDF becomes options in two steps: **extract** the text, then **structure** it.
+
+1. **Extract** (parser plugin). PyMuPDF keeps the PDF's formatting as light markers: `#` for headings, `##` for sub-headings such as "100 CP Perks", `**bold**` for option names. CYOA authors nearly always put option names in bold, and plain text extraction throws that away. Tesseract does OCR for scans.
+2. **Structure** (structurer), chosen per upload or per re-parse:
 
 | Structurer | What it does | Use it for |
-|---|---|---|
-| `auto` (default) | `layout` if the PDF has usable formatting, else `heuristic`. **Never calls an AI model**; if the result looks poor it says so in the document's warnings. | Most text PDFs |
-| `layout` | Reads the formatting. Deterministic, free, fast. | Text PDFs with bold titles/headings |
-| `heuristic` | Regexes over plain text for `[100 CP] Name` style documents. | Simple, uniformly formatted docs |
-| `llm` | An AI model (`LLM_PLUGIN`) segments and interprets the text in chunks. Descriptions are always copied from the source, never written by the model, and anything the model skips is recovered from the layout when there is one. | Scanned/OCR PDFs, unusual layouts |
+| --- | --- | --- |
+| `auto` (default) | `layout` if the PDF has usable formatting, else `heuristic`. Never calls an AI model. If the result looks poor it says so in the warnings. | Most text PDFs |
+| `layout` | Reads the formatting. Deterministic, free, fast. | Text PDFs with bold titles and headings |
+| `heuristic` | Regular expressions over plain text. | Simple `[100 CP] Name` documents |
+| `llm` | A language model reads the text in chunks and returns the options as JSON. Descriptions are always copied from the source, never written by the model. | Scans (after OCR) and unusual layouts |
+| `vision` | A vision model looks at each page image and returns the options. | Image-only PDFs and image files |
 
-Both structurers understand the usual title notation: `(100 CP)`, `(Free)`, `(Free Squaddie)`, `(Discount Non-Com, Officer)`, `(Undiscounted All Divisions)`, `(400 CP Non-Com Only)`, `(Free/50 CP)`, and tier headings like "100 CP Perks" that give a price to the options beneath them. Names such as "Squaddie" or "Requires: X" are resolved to real option IDs, so discounts and restrictions are enforced by the rule engine. Anything that can't be matched is listed under the document's warnings and never enforced. Option IDs are derived from section, sub-section and title, so re-parsing doesn't invalidate saved sessions.
+Titles can carry their rules in parentheses: `(100 CP)`, `(Free)`, `(Free Alpha)`, `(Discount Beta, Gamma)`, `(Undiscounted All Divisions)`, `(400 CP Delta Only)`, `(Free/50 CP)`. A heading like "100 CP Perks" gives a price to the options below it. Names such as `Alpha` or `Requires: X` are resolved to option ids, so the rule engine enforces discounts, restrictions and prerequisites. Anything that cannot be matched is listed in the warnings and not enforced. Option ids come from section, sub-section and title, so re-parsing does not invalidate saved jumps.
 
-### Trying a PDF without Docker
+### Image documents
+
+Many CYOAs are pictures: each page is one image with no text layer. OCR cannot read stylised display type (on one real sample Tesseract found 2 of 13 titles and none of the prices), so these go through a vision model.
+
+Upload the images or the PDF. When you choose only images, the dialog selects **AI vision** for you. A PDF with no text fails with a message and a **Parse with AI vision** button. Pick the provider per upload: Gemini (`GEMINI_MODEL`, default `gemini-3.8-flash`, through the `google-genai` package), Claude, or an Ollama vision model (`OLLAMA_VISION_MODEL`). Each page is sent separately; anything unusable after three attempts is skipped with a warning. This is a model's reading of artwork, so spot-check the prices.
+
+### Making AI structuring dependable
+
+Small local models are the weak point of the `llm` structurer, so it defends itself:
+
+- It asks for JSON mode where the provider has one (Ollama, Gemini).
+- If a chunk comes back unusable after three attempts it is split in half and each half asked again, down to single paragraphs. Only a piece that still fails falls back to the layout structurer.
+- Every name the model attaches to an option (free for, discounted for, restricted to, requires) must appear in the document text. Names that do not are dropped and reported. This exists because a model once copied example names from the prompt into an unrelated document.
+- Leading list markers or dashes are stripped from titles.
+
+### Reading the parse warnings
+
+| Warning | Meaning | What to do |
+| --- | --- | --- |
+| `Parsed with ollama: 14 chunk(s), 93 option(s), 2 piece(s) needed a fallback` | The model failed on part of the text twice over (whole chunk, then smaller pieces) and the layout structurer covered it. | Usually nothing. If options look wrong, re-parse with `layout`, or try a stronger model. |
+| `Chunk 6/14: the model's first answer was unusable; it was asked again in 2 smaller pieces and those worked` | A broken reply was recovered by splitting. | Nothing. |
+| `N option(s) the model skipped were recovered from the document's formatting` | The model missed bold-titled options; the layout reader found them. | Nothing. |
+| `N name(s) the model attached to options appear nowhere in the document and were ignored` | The model invented rule names. They were not used. | Nothing; a larger model invents less. |
+| `No clear starting-budget statement found; assumed 1000 CP` | The parser found no sentence like "you begin with 1000 CP". | Click the pencil next to the budget chip and enter the real amount. |
+| `Several starting budgets are mentioned (1000, 2000); using the largest` | Supplement and standalone amounts both appear. | Change it with the pencil if you want the other. |
+| `N discount / restriction / requirement reference(s) could not be matched to an option and are not enforced` | The document names something (an origin, another option) the parser could not find. The names are listed. | If the rule matters, the document probably uses different wording; the option still works, just without that rule. |
+| `Section 'X' mentions a stipend but its amount could not be read` | | Set the stipend with the pencil on the section. |
+| `N cost(s) are written as negatives` | `(-100)` was read as a purchase costing 100. | Check those options. |
+| `Low-confidence structure ... try structurer=llm` | Few options, few descriptions. | Re-parse with the LLM or vision structurer. |
+
+### Trying a PDF without the UI
 
 ```bash
 cd backend
-python -m app.parsers.cli my_jump.pdf                           # summary per section
-python -m app.parsers.cli my_jump.pdf --list perks              # list the options of matching sections
+python -m app.parsers.cli my_jump.pdf                       # one line per section
+python -m app.parsers.cli my_jump.pdf --list perks          # list matching sections' options
 python -m app.parsers.cli my_jump.pdf --structurer llm --llm ollama --out parsed.json
-python -m app.parsers.cli scan.pdf --parser tesseract --structurer llm --llm claude
+python -m app.parsers.cli pictures.pdf --structurer vision --llm gemini --out parsed.json
 ```
 
-Always check the output against the PDF once: counts per section and sub-section are printed so mismatches stand out.
+Check the printed counts per section against the PDF once.
 
----
+## Knowledge graph and retrieval
 
-## Tech stack
+Each parsed document gets a **knowledge graph**, built from the rules the parser already extracted. No model is involved, so it is free, instant and reproducible.
 
-- **Backend:** Python 3.14, FastAPI, SQLAlchemy 2.1, Alembic, Celery
-- **Data:** SQLite, Redis, ChromaDB 1.x (server `chromadb/chroma:1.5.9`, thin `chromadb-client` in the API)
-- **Frontend:** React 19, TypeScript 6, Vite 8, MUI 9 (dark theme), React Router 8, Zustand 5, TanStack Query 5 — on Node 26 (Docker image `node:26-alpine`; Vite 8 needs Node ≥ 22.12 if you run it outside Docker)
-- **Parsing:** PyMuPDF, Tesseract OCR (via pytesseract)
-- **Infra:** Docker Compose, Makefile
+| Edge | Meaning |
+| --- | --- |
+| `requires` | option needs another option first |
+| `incompatible_with` | cannot be combined |
+| `restricted_to` | only available with an origin (rank, race, branch) |
+| `free_for`, `discounted_for` | costs less for an origin |
+| `mentions` | the description names another option (soft link, found by text matching, hidden by default) |
 
----
+Open **Graph**, pick a document, and you get an interactive map: scroll to zoom, drag to pan or move a node, click a node (or focus it and press Enter) for its details and its rules in plain sentences. Filter by section and relation type, search by name, show only the neighbourhood of one option, or show options that have no relations. The **Findings** panel lists the most connected options, prerequisite loops (options that can never be bought), and rules the parser could not link. The Library's document details have a **View graph** button.
 
-## Prerequisites
+### What the assistant reads
 
-- Docker and Docker Compose v2
-- `make`
-- `sqlite3` CLI on the host (used by `make migrate`)
-- For local AI: [Ollama](https://ollama.com) running on the host, with a chat model and an embedding model pulled:
-  ```bash
-  ollama pull llama3
-  ollama pull nomic-embed-text
-  ```
-  Alternatively, set a Claude or Gemini API key (see [Configuration](#configuration)).
+Before the model answers, a retrieval step picks the options it will see. There are four modes:
 
----
+| Mode | How it finds options |
+| --- | --- |
+| `keyword` | BM25 over titles (weighted triple) and descriptions |
+| `vector` | embedding similarity; needs embeddings built with the same provider |
+| `hybrid` | keyword and vector rankings merged with reciprocal rank fusion |
+| `graph` (default) | `hybrid`, plus what the graph adds, below |
 
-## Setup
+Graph mode adds four things:
+
+1. **Names in the question are linked to options.** "What do I need before taking Command Voice?" retrieves Command Voice itself, however the similarity search ranks it.
+2. **Structure answers structural questions.** "Which origins are available?" returns the origins section. "What is the cheapest perk?" sorts by cost. Similarity search is bad at both.
+3. **Neighbours are pulled in.** Prerequisites (two levels), what an option unlocks, what it conflicts with, the origins it is tied to, and for an origin, the options it affects. Each result records why it is there ("prerequisite of Command Voice").
+4. **Rules travel with the options.** The prompt gets a `RELATIONS` block of sentences taken from the rules ("Command Voice requires Quick Study.", "Free Ride is free for Squaddie."). For a critique, it also gets the state of the build: prerequisites that are missing, picks that conflict, options that just became available.
+
+If vector search is not possible (no embeddings, a provider without them, a different embedding provider than the one that built the collection) the mode falls back to keyword search and says so in the answer's grounding details. A question is never refused for that reason.
+
+```mermaid
+flowchart LR
+    Q[Question] --> I[Intent: named options, section words, superlatives]
+    Q --> K[BM25 keyword]
+    Q --> V[Vector search]
+    K --> F[Rank fusion]
+    V --> F
+    I --> G[Graph: structure + neighbours + rules]
+    F --> G
+    G --> P[Prompt: CONTEXT + RELATIONS + build state]
+    P --> L[LLM]
+```
+
+### Documents never mix
+
+Everything is per document: one vector collection (`doc_<id>`), one BM25 index, one graph. Results carry their document id, and a vector hit whose metadata names another document is discarded. Re-parsing a document empties its collection before re-embedding, and the collection records which provider built it, so stale options and mixed embedding models cannot end up in the same index. If you select several documents for one question, their options stay labelled and their rules are listed under the document's name.
+
+### Does it help? Measure it
+
+Open **AI → Retrieval lab**. Type a question and compare modes side by side (no model call), or run the scorer. From the command line:
 
 ```bash
-# 1. Enter the project
-cd jumpchain/
-
-# 2. Create .env from the template, then edit it (API keys, LLM choice)
-make env
-
-# 3. Create the SQLite database from data/init.sql
-make migrate
-
-# 4. Build and start all services
-make dev
+cd backend
+python -m app.parsers.cli my_jump.pdf --out parsed.json
+python -m app.rag.eval parsed.json --modes keyword,hybrid,graph --k 8
+python -m app.rag.eval parsed.json --questions my_questions.json     # your own questions
 ```
 
-Once running:
+`my_questions.json` is `[{"question": "What gates Battle Tactics?", "expected": ["Command Voice"]}]` with option titles or ids.
 
-| Service | URL |
-|---|---|
-| Frontend (Vite dev server) | http://localhost:5173 |
-| API docs (Swagger) | http://localhost:8000/docs |
-| API health | http://localhost:8000/health |
-| ChromaDB | http://localhost:8001 |
-| Redis | localhost:6379 |
+The scorer reports recall at k (share of the expected options among the first k results), recall over the whole context (graph mode returns a few extra options), mean reciprocal rank, context size and latency per mode, and how many questions had to fall back. Generated questions come from the document's own rules ("what does X unlock", "which origins change the price of X", "list the drawbacks", "cheapest item"). Because those are the relations the graph stores, they favour graph mode by construction: use them as a regression check and write twenty questions of your own for a fair comparison. The scorer measures what the model is shown, not how well it answers; judging answers still takes a person or another model.
 
-### First run walkthrough
-
-1. Open the **Library** page and upload a CYOA PDF. Wait for its status to become **Parsed**.
-2. Open **Characters**, create a character (a default user is created automatically).
-3. Open the character, pick the parsed document, and choose **Start Jump**.
-4. Pick options in the **Jump Builder**. Use the sparkle icon for an AI critique, then **Complete Jump**.
-5. Use the **AI** page for build suggestions across any parsed document.
-
----
+Every AI answer stores how it was grounded (mode, intent, sources with reasons and scores, rules sent, timings) in the database, so you can look back at why an answer went wrong.
 
 ## Configuration
 
-All settings come from `.env` (template: `.env.example`).
+All settings come from `.env` (template: `.env.example`). Changes need `make restart-backend`.
 
 | Variable | Default | Purpose |
-|---|---|---|
-| `PARSER_PLUGIN` | `pymupdf` | Default PDF parser (`pymupdf` or `tesseract`) |
-| `LLM_PLUGIN` | `ollama` | Default LLM (`ollama`, `claude`, `gemini`) |
-| `ANTHROPIC_API_KEY` | – | Required for `claude` |
-| `GEMINI_API_KEY` | – | Required for `gemini` |
-| `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` | Ollama endpoint as seen from inside the containers |
+| --- | --- | --- |
+| `PARSER_PLUGIN` | `pymupdf` | Default PDF parser (`pymupdf`, `tesseract`) |
+| `STRUCTURER` | `auto` | Default structurer (`auto`, `layout`, `heuristic`, `llm`, `vision`) |
+| `LLM_PLUGIN` | `ollama` | Default model provider (`ollama`, `claude`, `gemini`) |
+| `ANTHROPIC_API_KEY` | | Needed for `claude` |
+| `GEMINI_API_KEY` | | Needed for `gemini` |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini chat and vision model |
+| `GEMINI_EMBED_MODEL` | `gemini-embedding-001` | Gemini embeddings |
+| `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` | Ollama as seen from the containers |
 | `OLLAMA_MODEL` | `llama3` | Ollama chat model |
+| `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Ollama embeddings. Must be pulled, or the assistant uses keyword search |
+| `OLLAMA_VISION_MODEL` | `llama3.2-vision` | Ollama model for `structurer=vision` |
 | `REDIS_URL` | `redis://redis:6379/0` | Cache and Celery broker |
-| `CHROMA_URL` | `http://chroma:8000` | Vector store (container port; `8001` is only the host-mapped port) |
-| `DATABASE_URL` | `sqlite:////app/data/jumpchain.db` | SQLite path inside the container |
+| `CHROMA_URL` | `http://chroma:8000` | Vector store (the container port; 8001 is only the host mapping) |
+| `DATABASE_URL` | `sqlite:////app/data/jumpchain.db` | SQLite file |
+| `DOC_CACHE_TTL` | `3600` | Seconds a parsed document stays in Redis |
 | `CORS_ORIGINS` | `http://localhost:5173,http://localhost:3000` | Allowed frontend origins |
-| `SECRET_KEY` | `change-me-in-production` | Change before deploying anywhere shared |
+| `SECRET_KEY` | `change-me-in-production` | Change it before exposing the app to anyone else |
 
-> **Linux note:** `host.docker.internal` may not resolve by default. Either add `extra_hosts: ["host.docker.internal:host-gateway"]` to the `api` and `celery-worker` services, or point `OLLAMA_BASE_URL` at your host's IP.
+Claude has no embeddings API, so with `LLM_PLUGIN=claude` retrieval uses keyword search for the vector half.
 
----
+## Architecture
 
-## Make commands
-
-```bash
-make help          # list all commands
-make dev           # start everything in the foreground (builds first)
-make dev-bg        # start everything in the background
-make down          # stop all services
-make logs          # tail all logs
-make logs-api      # tail API logs
-make logs-worker   # tail Celery worker logs
-make shell-api     # shell inside the API container
-make migrate       # (re)apply the SQLite schema, idempotent
-make test          # run backend tests inside the container
-make test-local    # run backend tests with a local Python env
-make lint          # lint frontend and backend
-make clean         # remove containers, volumes, DB, and stored files
+```mermaid
+flowchart TB
+    UI["React + MUI frontend"] -->|REST| API["FastAPI routes (thin)"]
+    API --> SVC["Services: JumpService"]
+    API --> RAG["RAG pipeline + knowledge graph"]
+    SVC --> ENG["Rule engine"]
+    SVC --> REPO["Repositories"]
+    REPO --> DB[("SQLite")]
+    RAG --> KG["Graph (in memory, per document)"]
+    RAG --> VS[("ChromaDB: one collection per document")]
+    RAG --> LLM["LLM plugins: Ollama, Claude, Gemini"]
+    API -->|upload| Q[("Redis / Celery")]
+    Q --> W["Worker: parse, then embed"]
+    W --> PAR["Parser plugins → structurers → ParsedDocument JSON"]
+    PAR --> FS[("storage/docs, images")]
+    W --> VS
 ```
 
----
+**Request flow for a new document.** Upload → (images are merged into one PDF) → `parse_document_task`: parser plugin → structurer → JSON in `storage/docs/` and Redis → `embed_document_task`: one chunk per option, collection emptied first, then embedded into `doc_<id>`.
 
-## Running the tests
+**Layers.** Routes validate input and call a service or repository; they hold no rules. `JumpService` owns the jump use cases and raises `DomainError` subclasses, which `app/main.py` maps to HTTP statuses. The rule engine is pure: it takes a parsed document and a snapshot of the session and answers questions; it never touches the database. Repositories are the only code that writes SQL. Parsers, LLM providers and structurers are plugins behind small abstract classes and a name registry, so adding one is one class.
 
-```bash
-cd backend
-pip install -r requirements.txt
-python -m pytest tests/ -v
-```
+**Why these choices.** The parsed document is a JSON file, not rows: it is read-only after parsing, versioned by re-parse, and the rule engine and graph both want the whole thing in memory. Characters, sessions, selections and wallets are rows because they change constantly and need transactions. The graph is rebuilt per request instead of stored: a few hundred options build in milliseconds and it can never be out of date. Retrieval degrades instead of failing because the assistant is more useful with keyword search than with an error.
 
-The suite has **273 tests** (285 with the sample PDF, see below) and needs no external services: it uses in-memory SQLite, tests the RAG components as pure functions, and drives the jump routes through FastAPI's test client.
-
-| File | Covers |
-|---|---|
-| `tests/test_structuring.py` | Currency, section, and option detection; end-to-end structuring |
-| `tests/test_data_layer.py` | All repositories, cascades, wallet math, jump reordering |
-| `tests/test_rule_engine.py` | Budget, requirements, incompatibilities, quantity, discounts |
-| `tests/test_rag.py` | Chunking, prompt building, keyword-retrieval fallback |
-| `tests/test_jump_routes.py` | Jump routes end to end: wallet debits/refunds, drawback payouts, requirement guards |
-| `tests/test_config.py` | Settings parsing (comma-separated or JSON `CORS_ORIGINS`) |
-| `tests/test_layout_structuring.py`, `test_llm_structurer.py`, `test_engine_origins.py`, `test_documents_api.py` | Annotation/tier parsing, the layout and LLM structurers (with a scripted stand-in model), multi-origin discounts and restrictions, structurer choice on the API |
-| `tests/test_parse_task.py` | The Celery parse and embed tasks run end to end (real PDF extraction, files, DB status), with only Redis and the vector store stubbed |
-| `tests/test_stipends.py` | Category stipends: engine maths, price explanations, wallet ledger (including a randomized check over hundreds of purchases/removals), stipend editing, database upgrade |
-| `tests/test_real_document_session.py` + 3 real-PDF checks | Run only with `JUMP_SAMPLE_PDF=/path/to/Generic_Military_JumpChain.pdf`: exact per-section counts, the four stipends, and a real jump played through the API |
-| `frontend/src/__tests__/app.test.tsx` | 26 UI tests: every route mounts; dialogs, structurer choice, parsed-option listing, descriptions, price explanations, stipends and stipend editing, jump toggling and the AI chat work (API mocked) |
-
----
-
-### Frontend checks
-
-```bash
-cd frontend
-npm ci
-npm run typecheck   # tsc over src/ and vite.config.ts
-npm test            # Vitest + Testing Library: mounts every page and exercises the main flows
-npm run lint        # ESLint 10 flat config
-npm run build       # typecheck + production bundle
-```
-
-For local development without Docker: `VITE_PROXY_TARGET=http://localhost:8000 npm run dev`.
-
----
-
-## Project structure
-
-```
+``` plaintext
 jumpchain/
 ├── backend/
 │   ├── app/
-│   │   ├── api/routes/      # REST endpoints (documents, characters, jump, ai, …)
-│   │   ├── core/            # Settings (pydantic-settings)
-│   │   ├── db/              # SQLAlchemy engine/session
-│   │   ├── models/          # ORM models
-│   │   ├── repositories/    # Data access, one class per domain
-│   │   ├── parsers/         # BaseParser, plugins/, structuring/ pipeline, schema
-│   │   ├── engine/          # Rule engine, session snapshot, document loader
-│   │   ├── llm/             # BaseLLM and plugins/
-│   │   ├── rag/             # chunker, vector_store, retriever, prompt_builder
-│   │   ├── storage/         # File storage and Redis cache helpers
-│   │   └── workers/         # Celery app and tasks (parse, embed)
-│   ├── migrations/          # Alembic
+│   │   ├── api/routes/      REST endpoints; api/deps.py shared helpers
+│   │   ├── services/        JumpService, domain errors
+│   │   ├── engine/          rule engine, session snapshot, stipend ledger, character overview
+│   │   ├── kg/              knowledge graph: schema, builder, graph store, fact sentences
+│   │   ├── rag/             chunker, BM25, vector store, intent, fusion, pipeline, prompts, eval
+│   │   ├── parsers/         BaseParser, plugins/, structuring/ (layout, heuristic, llm, vision)
+│   │   ├── llm/             BaseLLM and plugins/
+│   │   ├── repositories/    data access, one class per domain
+│   │   ├── models/          ORM models
+│   │   ├── storage/         file storage, Redis cache helpers
+│   │   ├── workers/         Celery app and tasks
+│   │   └── core/            settings, service probes
+│   ├── migrations/          Alembic
 │   └── tests/
 ├── frontend/src/
-│   ├── pages/               # Dashboard, Library, Characters, JumpBuilder, AIAssistant, Settings
-│   ├── components/          # layout/ and jump/
-│   ├── store/               # Zustand (jump session state)
-│   └── api/                 # Typed API clients
-├── data/init.sql            # Idempotent SQLite schema
-├── storage/                 # uploads/, docs/, images/, vectors/ (git-ignored contents)
+│   ├── pages/               Dashboard, Library, Characters, CharacterDetail, KnowledgeGraph, JumpBuilder, AIAssistant, Settings
+│   ├── components/          layout/, jump/, library/, graph/, RetrievalLab, ConfirmDialog
+│   ├── api/                 client.ts (axios + errorMessage), jumpApi.ts (typed calls)
+│   ├── store/               Zustand (jump session state)
+│   ├── tokens.ts, theme.ts  every colour lives in tokens.ts; the MUI theme is built from it
+│   └── a11y.ts              keyboard access for clickable cards
+├── data/init.sql            idempotent SQLite schema
+├── storage/                 uploads, parsed JSON, images (git-ignored contents)
 ├── docker-compose.yml
 ├── Makefile
 └── .env.example
 ```
 
----
+**Stack.** Python 3.14 (3.12 works), FastAPI, SQLAlchemy 2.1, Alembic, Celery, Redis, SQLite, ChromaDB 1.5. React 19, TypeScript 6, Vite 8, MUI 9, React Router 8, Zustand 5, TanStack Query 5, d3-force for the graph layout. PyMuPDF and Tesseract for parsing.
+
+## Development
+
+### Make commands
+
+``` shell
+make help              list every command
+make env               create .env
+make migrate           create/refresh the SQLite schema (idempotent)
+make dev               start everything in the foreground (builds first)
+make dev-bg            start in the background
+make up / make down    start / stop built services
+make restart s=api     restart one service
+make restart-backend   restart API and Celery worker (after backend code or .env changes)
+make pull-models       ollama pull the chat, embedding and vision models
+make logs / logs-api / logs-worker
+make shell-api / shell-worker
+make test              backend tests in the container
+make test-local        backend tests with a local Python
+make lint              ESLint and ruff
+make clean             remove containers, volumes, database and stored files
+```
+
+### Tests
+
+```bash
+# backend: 469 tests (484 with the real sample files), no external services needed
+cd backend && pip install -r requirements.txt && python -m pytest tests/ -v
+
+# frontend: 72 tests
+cd frontend && npm ci
+npm run typecheck && npm test && npm run lint && npm run build
+```
+
+The backend suite uses in-memory SQLite, scripted stand-ins for models, fake vector stores and fake HTTP transports, so it needs no Redis, Chroma or Ollama. The frontend suite mounts every page with the API mocked.
+
+| Area | Files |
+| --- | --- |
+| Parsing | `test_structuring`, `test_layout_structuring`, `test_llm_structurer`, `test_vision_structurer`, `test_parse_task` |
+| Rules and jumps | `test_rule_engine`, `test_engine_origins`, `test_stipends`, `test_jump_routes`, `test_jump_service`, `test_data_layer` |
+| Characters | `test_character_overview` |
+| Knowledge graph and RAG | `test_kg`, `test_rag`, `test_rag_pipeline`, `test_rag_eval`, `test_graph_and_ai_routes` |
+| Providers | `test_gemini_plugin`, `test_vision_plugins` (Claude and Ollama requests, Ollama embeddings) |
+| API and system | `test_documents_api`, `test_system_status`, `test_config` |
+
+Real-document checks run only when you point them at files: `JUMP_SAMPLE_PDF=/path/Generic_Military_JumpChain.pdf` for the text-PDF checks, `JUMP_IMAGE_PDFS=/folder` for the image-document ones.
+
+Lint: `ruff check app` runs bug-class rules only (`backend/ruff.toml`); ESLint is configured in `frontend/eslint.config.js`.
 
 ## API overview
 
-Interactive docs are at `/docs`. Main groups:
+Interactive documentation is at `/docs`.
 
 | Prefix | Purpose |
-|---|---|
-| `/api/documents` | Upload, list, status polling, parsed data, re-parse, delete; `PUT /{id}/sections/{section_id}/stipend` to set or clear a section's stipend |
-| `/api/users`, `/api/characters` | Users, characters, wallets, inventory, history |
+| --- | --- |
+| `/api/documents` | Upload (PDF or images), list, status, parsed data, re-parse, delete; `PUT /{id}/budget`; `PUT /{id}/sections/{section_id}/stipend` |
+| `/api/users`, `/api/characters` | Users, characters, wallets, inventory, history; `GET /api/characters/{id}/overview` |
 | `/api/jumpchains` | Jumpchains and ordered jump lists |
-| `/api/sessions` | Open, complete, and abandon jump sessions; selections and grants |
-| `/api/jump/{session_id}` | Rule-engine endpoints: `state`, `toggle`, `set-origin`, `budget`, `violations`, `complete` |
-| `/api/ai` | `build`, `critique`, and per-character history |
-
----
+| `/api/sessions` | Open, complete and abandon jump sessions; selections and grants |
+| `/api/jump/{session_id}` | `state`, `toggle`, `set-origin`, `budget`, `violations`, `complete` |
+| `/api/graph/{doc_id}` | The graph (filters: `sections`, `edge_types`, `focus`, `depth`) and `/options/{option_id}` for one option's relations |
+| `/api/ai` | `build`, `critique`, `retrieve` (modes side by side, no model), `eval`, per-character history with grounding |
+| `/api/system/status` | Service health, effective configuration, Ollama model availability |
 
 ## Troubleshooting
 
-- **Chroma container unhealthy, or `410 Gone` on `/api/v1/heartbeat`:** the Chroma server and the `chromadb-client` in `backend/requirements.txt` must be the same major version. This repo pins both to 1.5.9. Chroma 1.x uses `/api/v2`.
-- **Upgrading from an earlier build that used Chroma 0.5.x:** delete the old vector data once, since 1.x cannot read it: `docker compose down && rm -rf data/chroma`. Embeddings are rebuilt when a document is re-parsed (`Library → re-parse`).
-- **API can't reach Ollama on Linux:** see the `host.docker.internal` note under [Configuration](#configuration).
-- **Frontend still shows old React/MUI after upgrading:** Compose keeps the anonymous `/app/node_modules` volume between runs. `make dev` now passes `-V` to renew it; if you start the stack another way, use `docker compose up --build -V`.
-- **TypeScript 7:** it is released, but `typescript-eslint` doesn't support it yet, so the frontend stays on TypeScript 6.0.x. Move up once `typescript-eslint` lists TS 7 as a supported peer.
-- **Python version:** the backend image uses `python:3.14-slim`. Several older pins (pydantic 2.7, SQLAlchemy 2.0.30, PyMuPDF 1.24, Pillow 10, chromadb 0.5) have no 3.14 wheels or fail on 3.14, which is why `requirements.txt` uses newer minimums. It also passes on 3.12.
+- **`404 Not Found` for `/api/embeddings`, or "Vector search unavailable" in an answer's grounding details.** Ollama is running but the embedding model is not pulled. Run `make pull-models` (or `ollama pull nomic-embed-text`), then re-parse a document to build its embeddings. Settings shows which models are missing.
+- **`ImportError: cannot import name 'ImagePart'` (or any `cannot import name` from `app.*`) in the Celery worker.** The worker loaded some files before you replaced them and does not hot-reload, so it ran a mix of old and new code. Replace every backend file, then `make restart-backend`.
+- **Chroma unhealthy, or `410 Gone` on `/api/v1/heartbeat`.** The Chroma server and the `chromadb-client` in `requirements.txt` must be the same major version. Both are pinned to 1.5.9, and Chroma 1.x uses `/api/v2`.
+- **Upgrading from a Chroma 0.5 install.** 1.x cannot read the old data: `docker compose down && rm -rf data/chroma`, then re-parse documents to rebuild embeddings.
+- **The API cannot reach Ollama on Linux.** See the `host.docker.internal` note under [Quick start](#quick-start).
+- **The frontend still shows old React or MUI after an upgrade.** Compose keeps the anonymous `/app/node_modules` volume between runs. `make dev` passes `-V` to renew it; if you start the stack another way, use `docker compose up --build -V`.
+- **An AI structuring run produced wrong options.** Check the warnings first ([table above](#reading-the-parse-warnings)). Small local models are the usual cause: try a larger Ollama model, Gemini, or the `layout` structurer for a text PDF.
+- **Python version.** The backend image uses `python:3.14-slim`; several older pins have no 3.14 wheels, which is why `requirements.txt` has newer minimums. It also passes on 3.12.
+- **TypeScript 7.** `typescript-eslint` does not support it yet, so the frontend stays on 6.0.x.
 
----
+### Upgrading from an earlier version
 
-## Upgrading from an earlier version
-
-- **Database:** restart the API once. It adds the one new column (`jump_sessions.stipend_credit_json`) to an existing database automatically; nothing to run by hand. Fresh installs get it from `data/init.sql`.
-- **Existing documents:** re-parse them once (Library → re-parse icon → Auto) so stipends are detected, or set them from the document details.
-- **Sessions in progress:** they pick up stipends on their next change; points already spent in a stipend section are credited back at that moment.
-
----
+Restart the API once: it adds missing columns (`jump_sessions.stipend_credit_json`, `ai_sessions.run_json`) to an existing database. Re-parse older documents (Library → re-parse → Auto) to pick up stipends and the current rules. Run `make pull-models` if you use Ollama.
 
 ## Known limitations
 
-This is an honest list of what is incomplete or approximate today.
+### Parsing
 
-**Parsing**
-- The layout structurer relies on the PDF's formatting (bold option titles, larger/centred headings). Documents that are scanned images, or whose options are laid out as pictures or tables, have no such signal; use OCR plus `structurer=llm`.
+- The layout structurer relies on the PDF's formatting. Scanned images and documents whose options are pictures or tables have no such signal; use OCR plus `llm`, or `vision`.
 - Multi-column pages are read in the PDF's own text order, which is not always the visual order.
-- Stipends are read from a section's introductory text only; a stipend described inside an option, or for just one sub-section, needs setting by hand. Where a document states several starting budgets (supplement vs standalone), the largest is used and the others are listed in the warnings.
-- Costs written as negatives, `(-100)`, are read as purchases of that many points (flagged in the warnings). `0/100 CP` style costs use the first value and keep the full wording in the cost note.
-- "Choose one" rules (e.g. one Rank, one Division) are not enforced.
-- Image-to-option linking is a naive round-robin, not position-based.
-- `gemini_vision` and `llama_parse` parsers are stubs.
-- The LLM structurer has been exercised with a scripted stand-in for a model (JSON repair, retries, chunk fallbacks, recovery of skipped options) but not yet against a live Ollama/Claude/Gemini model, so real-model accuracy is untested.
+- Stipends are read from a section's introduction only. One stated inside an option, or for a single sub-section, has to be set by hand.
+- `(-100)` costs are read as purchases of 100 and flagged. `0/100 CP` uses the first value and keeps the wording in a note.
+- "Choose one" rules (one rank, one division) are not enforced.
+- Option artwork is not cropped out of image pages, so an option has no picture.
+- **AI vision has not been run against a live model.** It is tested with a scripted model and with golden readings of three real image documents. Accuracy on stylised artwork (prices, grid reading order, tiered tables) is unmeasured, and the prompt will probably need tuning on first use.
+- The `llm` structurer's defences are tested with scripted failures; real small-model behaviour varies.
 
-**Rule engine**
-- Quantity tracking treats each option as selected zero or one times; multi-purchase options are not yet counted beyond that.
-- Discounts and `Only` restrictions use every selected option from origin-type sections (ranks, branches, races, …), so they combine across sections; a rule naming no resolvable option applies to nobody.
+### Rules
 
-**Frontend**
-- The Dashboard's chain timeline and the per-character stat chips (jumps, CP, items) use placeholder values.
-- The Settings page is not yet persisted to the backend; configuration is via `.env`.
-- The frontend passes typecheck, lint (0 errors; 38 `no-explicit-any` warnings from loosely typed API payloads), a production build and 26 UI tests under jsdom. It has not been opened in a real browser, so check the visuals on first run.
+- Each option counts as bought zero or one times; options with several purchases are not counted beyond one.
+- Discounts and `Only` restrictions use every selected option from origin-type sections, so they combine across sections. A rule that names nothing resolvable applies to nobody.
 
-**Verification**
-- The backend suite passes on CPython 3.12 and 3.14. The Generic Military Jump PDF (246 options) was parsed and played through the API, and its per-section counts were checked against the document text by hand. Beyond that, the vector store was exercised against a live Chroma 1.5.9 server outside Docker. The Docker images themselves, live Ollama/Claude/Gemini calls, and the Tesseract OCR path (needs the `tesseract` binary) have not been run in the dev sandbox, so treat the first full Docker run as an integration test.
+### AI
 
----
+- Retrieval quality is measured, answer quality is not. The generated evaluation questions favour the graph (see above).
+- The graph's `mentions` edges come from text matching and can be wrong; they are hidden by default and ignored by the rule engine.
 
-## Roadmap ideas
+### General
 
-- Vision-model parsing (Gemini Vision / LlamaParse) for CYOAs whose options are pictures rather than text
-- Enforce "choose one" groups (one rank, one division…)
-- Per-option images placed by position instead of round-robin
-- Persist settings through the API
-- Real chain progress on the Dashboard
-- Export/import of builds (JSON/PDF)
-- OpenAI LLM plugin
+- Single user, no login. Do not expose the app beyond your machine without adding authentication.
+- Settings are read-only in the UI.
+- The jumpchain (ordered list of jumps) model exists in the API but is not shown in the UI.
+- The Docker images and live Ollama, Claude and Gemini calls have not been run in the development sandbox; treat the first full Docker run as an integration test.
+
+## Roadmap
+
+Ordered roughly by how much each unlocks. The first group is small and independent; the second is the story and image work, which shares one foundation (a richer character and richer write-in choices).
+
+### 1. Run it without Docker with one command
+
+Add a local path alongside the Docker one in the Makefile.
+
+- `make local-dev`: create `.venv` if missing, install backend requirements, `npm ci` the frontend, create `.env` from the template with local paths filled in, create the database, then start the API, the Celery worker and the Vite server together (one terminal, prefixed logs, Ctrl+C stops all).
+- `make local-up` and `make local-down`: start and stop those processes in the background (PID files under `.local/`), with `local-logs` to tail them.
+- `make clean-local`: stop them and remove `.venv`, `frontend/node_modules`, the local database and stored files, asking for confirmation.
+- Prefer separate target names to flags. `make dev --local` does not work as written: GNU Make treats `--local` as its own option, and passing `-l` means "load limit". Variables (`make dev LOCAL=1`) work, and the targets above can read that variable too, so `make up LOCAL=1` and `make local-up` would be the same thing.
+- Redis is the one external dependency of the local path. Either document `brew install redis` / `apt install redis-server`, or let Celery run with a filesystem broker when `LOCAL=1` so nothing needs installing.
+
+### 2. Character bio
+
+A **Bio** on every character: age, appearance, background or origin, general bio, likes, dislikes, personality, plus free-form fields. It is the shared input for write-ins, the storyteller and the portrait generator, so it comes first.
+
+- Store it as a structured `bio_json` on the character (a fixed set of fields plus a list of custom ones) rather than one text blob; the storyteller needs to address "personality" and "dislikes" separately, and write-ins need to map onto named fields.
+- Edit it on the character page (new **Bio** tab); show a short version on the card.
+- Keep a version history of the bio. People rewrite their characters between jumps and the storyteller should be able to say what changed.
+
+### 3. Write-ins on jump documents
+
+Some options are not choices but blanks: "Age & Gender: choose freely within what makes sense for the setting", name, race, place of birth, appearance.
+
+- **Detection.** The structurer marks an option as a write-in when its text asks the reader to choose or write something freely (no cost, no list, phrases such as "choose freely", "write in", "your own"), and records a prompt and a hint (the document's own sentence). The LLM and vision structurers can return a `write_in` field; the layout structurer needs a few rules. Parsed options gain `write_in: {prompt, kind}` where `kind` is `text`, `number` or `choice`.
+- **Storage.** Selections gain `write_in_text`. A write-in is a selection like any other, so history and the character page show what was written.
+- **UI.** The option row shows an inline text field when selected, with the document's hint as the placeholder. A "needs text" marker keeps *Complete Jump* honest.
+- **Bio prefill.** Where the bio has a matching field, the write-in is filled from it (Age & Gender from the bio's age, Appearance from the bio's appearance), marked as prefilled and editable. Changing the write-in can offer to update the bio. The mapping is a small table of field names to bio fields, so a document that says "Place of Birth" or "Homeland" can be matched without a model.
+- **Flavour text.** Where an option has flavour text of its own, show it beside the field as inspiration, not as an answer.
+
+### 4. A storyteller, separate from the build advisor
+
+A second LLM role with its own provider and model, because the two jobs want different models: the advisor wants a careful, rules-following model; the storyteller wants a fluent, willing one.
+
+- **Configuration.** `STORY_LLM_PLUGIN`, `STORY_MODEL`, temperature and length settings, independent of `LLM_PLUGIN`. The plugin interface already supports this; the work is a second configured instance and its own prompt.
+- **Inputs.** Bio, the jump document's setting and rules text (the front matter the parser files under notes), the build (origin, perks, items, drawbacks, companions with their descriptions), and the character's story so far.
+- **A prompt window.** The user says what they want to do ("infiltrate the rail yard, then lose a fight"). The storyteller writes it as story, in the voice and with the abilities the build actually has, and does what that character would most likely do rather than what a generic hero would. A drawback should bite; a perk should show up when it would matter.
+- **Continuity between jumps.** After each story (and at jump completion) generate a short **chronicle entry**: major events, relationships, injuries, promises, anything unresolved. Store entries per jump. The next jump's context is the bio plus the chronicle, with older entries summarised more tightly so the context stays bounded. The user can edit any entry; the edited version is the one the model sees.
+- **Build awareness uses the graph.** The same knowledge graph that supports the advisor can supply "what this character can do" (perks, their prerequisites, conflicts) without stuffing the whole build into the prompt.
+- **Storage.** `story_sessions` and `story_entries` tables: jump session id, character id, prompt, text, model, timestamp, plus `chronicle` rows (jump, summary, kind). Stories are exportable as Markdown.
+- **Model choice and content.** Jumps run in dark settings (Warhammer 40,000, Worm, Trench Crusade) and people play villains, grim catharsis and roleplay, so the story model must be willing to write violence, cruelty and moral grayness in fiction. That is a property of the model, not of this app, and it cannot be verified from here, so treat the following as criteria rather than a pick: a model fine-tuned for fiction and roleplay, with a long context window (the chronicle and build are long), good instruction-following for point of view and tense, and few refusals on dark themes. Locally this means browsing current Ollama or Hugging Face roleplay and storytelling fine-tunes in the 8B to 70B range (look at recent community rankings, since this changes monthly). Hosted models enforce provider usage policies: they handle grim fiction well but will refuse some content, so keep a local option for the cases they decline. The app should let each story pick its provider and warn when a provider returns a refusal, instead of silently producing a softened scene.
+
+### 5. Jumper portraits
+
+An image generator for the character, from the bio and the build.
+
+- A new plugin type next to LLM and parser plugins (`ImageGenerator`, registry by name), with a local backend (a Stable Diffusion or ComfyUI server on the host, same pattern as Ollama) and one or two hosted ones.
+- Prompt assembled from bio fields (age, appearance, personality as demeanour) plus the setting's visual tone, with an optional model-written "visual description" step so the image prompt is reviewable before spending a generation.
+- A character keeps several portraits, one marked as the avatar (the field already exists on the character). Images live under `storage/images/characters/`, recorded with the prompt and seed so one can be regenerated or varied.
+- Generated per jump too: a portrait in the build's gear and setting, tied to the chronicle entry for that jump.
+
+### 6. More ideas
+
+- **Chain overview.** Show the jumpchain on the character page: ordered jumps, a timeline, cumulative perks and items across jumps, and "perks that interact across jumps" using the graph.
+- **Cross-jump rules.** Documents often reference other jumps or the chain's own rules (stipends that carry over, `warehouse` points). Model chain-level currencies and carry-over so the wallet is truthful across a chain.
+- **Choose-one groups.** Enforce "one rank, one division": detect radio groups in the parser and block a second pick.
+- **Multi-purchase options.** Real quantities for options bought several times.
+- **Export and import.** A build as Markdown, JSON or a printable sheet; import a build from JSON to share or back up.
+- **Parser feedback loop.** Let users correct a parsed option in the Library (title, cost, a rule) and keep the correction across re-parses, keyed by the deterministic option id. Corrections would also build a small labelled set for judging parsers.
+- **Judged answer evaluation.** Extend the retrieval scorer so a model (or you) grades the final answers, to measure whether graph retrieval improves the answers and not only what is retrieved.
+- **A live parse view.** Show chunk-by-chunk progress and warnings while a long LLM or vision parse runs instead of a spinner.
+- **One schema mechanism.** `init.sql`, `schema_upgrade.py` and Alembic all describe the tables. Keep Alembic and generate the rest.
+- **Authentication and multiple users.** The data model has users; the app does not log anyone in.
+- **Image option art.** Crop each option's artwork from image pages and attach it to the option.
+
+## License
+
+GPL-3.0. See `LICENSE`.

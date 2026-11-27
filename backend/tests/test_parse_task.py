@@ -47,9 +47,9 @@ def env(monkeypatch, tmp_path):
         docs_dir = tmp_path / "docs_path"
         embed_calls = embeds
 
-        def run(self, structurer, parser="pymupdf"):
+        def run(self, structurer, parser="pymupdf", llm=""):
             from app.workers.tasks.parse_document import parse_document_task
-            return parse_document_task.apply(args=("doc1", parser, structurer)).get()
+            return parse_document_task.apply(args=("doc1", parser, structurer, llm)).get()
 
         def doc(self):
             db = Session()
@@ -82,6 +82,14 @@ def test_llm_structurer_gets_the_configured_plugin(env, monkeypatch):
     monkeypatch.setattr("app.llm.base.get_llm", lambda name: (seen.append(name), ScriptedLLM())[1])
     assert env.run("llm")["status"] == "parsed"
     assert seen == [__import__("app.core.config", fromlist=["settings"]).settings.llm_plugin]
+    assert env.doc().parser_used == "pymupdf+llm"
+
+
+def test_per_parse_llm_override_beats_the_configured_default(env, monkeypatch):
+    seen = []
+    monkeypatch.setattr("app.llm.base.get_llm", lambda name: (seen.append(name), ScriptedLLM())[1])
+    assert env.run("llm", llm="gemini")["status"] == "parsed"
+    assert seen == ["gemini"]
     assert env.doc().parser_used == "pymupdf+llm"
 
 
@@ -128,7 +136,11 @@ def embed_env(env, monkeypatch):
         def __init__(self, doc_id):
             self.doc_id = doc_id
 
+        def reset(self, embedded_with=""):
+            store.setdefault("resets", []).append((self.doc_id, embedded_with))
+
         def upsert(self, ids, embeddings, documents, metadatas):
+            assert store.get("resets"), "the collection must be emptied before anything is written"
             store["upserts"].append((self.doc_id, ids, len(embeddings), metadatas))
             return len(ids)
     monkeypatch.setattr("app.workers.tasks.embed_document.SessionLocal", env.session)
@@ -155,6 +167,7 @@ def test_embed_task_embeds_every_option(embed_env, monkeypatch):
     assert doc_id == "doc1" and n_vectors == 6 and all(i.startswith("doc1::") for i in ids)
     assert {m["option_title"] for m in metas} >= {"Quick Study", "Slow"}
     assert _jobs(embed_env) == [("done", "ollama")]
+    assert embed_env.store["resets"] == [("doc1", "ollama")]        # stale vectors from an earlier parse are dropped first
 
 
 def test_embed_task_skips_llms_without_embeddings(embed_env, monkeypatch):

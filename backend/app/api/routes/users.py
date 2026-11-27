@@ -13,16 +13,12 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from app.api.deps import or_404
 from app.db.database import get_db
 from app.repositories.user_repo import UserRepository
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
-
-def _or_404(obj, label="Resource"):
-    if not obj:
-        raise HTTPException(status_code=404, detail=f"{label} not found.")
-    return obj
 
 def _user_out(u) -> dict:
     return {
@@ -58,14 +54,14 @@ async def list_users(db: Session = Depends(get_db)):
 
 @router.get("/{user_id}")
 async def get_user(user_id: str, db: Session = Depends(get_db)):
-    user = _or_404(UserRepository(db).get(user_id), "User")
+    user = or_404(UserRepository(db).get(user_id), "User")
     return _user_out(user)
 
 
 @router.patch("/{user_id}")
 async def update_user(user_id: str, body: UserUpdate, db: Session = Depends(get_db)):
     repo = UserRepository(db)
-    user = _or_404(repo.get(user_id), "User")
+    user = or_404(repo.get(user_id), "User")
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
     user = repo.update(user, **updates)
     return _user_out(user)
@@ -74,5 +70,5 @@ async def update_user(user_id: str, body: UserUpdate, db: Session = Depends(get_
 @router.delete("/{user_id}", status_code=204)
 async def delete_user(user_id: str, db: Session = Depends(get_db)):
     repo = UserRepository(db)
-    user = _or_404(repo.get(user_id), "User")
+    user = or_404(repo.get(user_id), "User")
     repo.delete(user)

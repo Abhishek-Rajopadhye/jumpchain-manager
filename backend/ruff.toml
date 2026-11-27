@@ -1,0 +1,11 @@
+# `make lint` runs `ruff check app` from backend/. Rules: real bugs (pyflakes, syntax, B), not style.
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["F", "E4", "E7", "E9", "B"]
+ignore = [
+    "B008",   # Depends(...) in argument defaults is FastAPI's idiom
+    "B904",   # `raise HTTPException(...)` inside `except` is used for API errors throughout
+    "B905",   # zip(strict=) is not needed for the equal-length zips used here
+]

@@ -6,18 +6,8 @@ import {
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import { OptionState, SectionMeta, Stipend } from '../../api/jumpApi'
 import OptionCard from './OptionCard'
+import { sectionColors, surface } from '../../tokens'
 
-const SECTION_TYPE_COLORS: Record<string, string> = {
-  origins:    '#7c4dff',
-  perks:      '#00bcd4',
-  items:      '#4caf50',
-  companions: '#ff9800',
-  drawbacks:  '#f44336',
-  warehouse:  '#607d8b',
-  transport:  '#26a69a',
-  scenarios:  '#ab47bc',
-  general:    '#9e9e9e',
-}
 
 interface Props {
   section: SectionMeta
@@ -39,7 +29,7 @@ export default function SectionPanel({
     .filter(Boolean) as OptionState[]
 
   const selectedCount = options.filter(o => o.selected).length
-  const color = SECTION_TYPE_COLORS[section.type] ?? SECTION_TYPE_COLORS.general
+  const color = sectionColors[section.type] ?? sectionColors.general
 
   return (
     <Accordion
@@ -59,7 +49,7 @@ export default function SectionPanel({
         expandIcon={<ExpandMoreIcon />}
         sx={{
           borderRadius: '8px',
-          bgcolor: expanded ? 'rgba(255,255,255,0.03)' : 'transparent',
+          bgcolor: expanded ? surface.faint : 'transparent',
           minHeight: 52,
           '& .MuiAccordionSummary-content': { alignItems: 'center', gap: 1.5 },
         }}
@@ -73,17 +63,17 @@ export default function SectionPanel({
             <Chip
               label={`Stipend: ${stipend.remaining}/${stipend.amount} ${stipend.currency} left`}
               size="small" color={stipend.remaining > 0 ? 'success' : 'default'} variant="outlined"
-              sx={{ fontSize: 10 }}
+              sx={{ fontSize: 11 }}
             />
           </Tooltip>
         )}
         <Chip
           label={section.type}
           size="small"
-          sx={{ bgcolor: color + '22', color, fontWeight: 600, fontSize: 10, mr: 1 }}
+          sx={{ bgcolor: color + '22', color, fontWeight: 600, fontSize: 11, mr: 1 }}
         />
         {selectedCount > 0 && (
-          <Chip label={`${selectedCount} selected`} size="small" color="primary" variant="outlined" sx={{ fontSize: 10 }} />
+          <Chip label={`${selectedCount} selected`} size="small" color="primary" variant="outlined" sx={{ fontSize: 11 }} />
         )}
       </AccordionSummary>
 

@@ -14,8 +14,7 @@ import BudgetBar from '../components/jump/BudgetBar'
 import SectionPanel from '../components/jump/SectionPanel'
 import ViolationsPanel from '../components/jump/ViolationsPanel'
 import { aiApi } from '../api/jumpApi'
-
-const SECTION_TYPE_ORDER = ['origins', 'perks', 'items', 'transport', 'warehouse', 'companions', 'scenarios', 'drawbacks', 'general', 'stipend']
+import { errorMessage } from '../api/client'
 
 export default function JumpBuilder() {
   const { sessionId } = useParams<{ sessionId: string }>()
@@ -60,8 +59,8 @@ export default function JumpBuilder() {
     try {
       const result = await aiApi.critique(sessionId)
       setCritiqueText(result.response)
-    } catch (e: any) {
-      setCritiqueText(e.response?.data?.detail ?? 'Could not reach the AI provider. Check your Settings configuration.')
+    } catch (e) {
+      setCritiqueText(errorMessage(e, 'Could not reach the AI provider. Check your Settings configuration.'))
     } finally {
       setCritiqueLoading(false)
     }
@@ -85,12 +84,8 @@ export default function JumpBuilder() {
     return <Alert severity="error">Session not found or document not parsed yet.</Alert>
   }
 
-  // Sort sections
-  const sortedSections = [...state.sections].sort((a, b) => {
-    const ai = SECTION_TYPE_ORDER.indexOf(a.type)
-    const bi = SECTION_TYPE_ORDER.indexOf(b.type)
-    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi)
-  })
+  // Sections keep the document's own order (the parsed documents already read in a natural order)
+  const sortedSections = state.sections
 
   // Filter options by search text
   const filterLower = filter.toLowerCase()

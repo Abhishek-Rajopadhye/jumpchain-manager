@@ -38,8 +38,9 @@ def _update_job(db: Session, job: ParsingJob, **kwargs) -> None:
 
 
 @celery_app.task(bind=True, name="parse_document_task", max_retries=2)
-def parse_document_task(self, doc_id: str, parser_name: str, structurer: str = "auto"):
-    logger.info("[parse_document_task] START doc_id=%s parser=%s structurer=%s", doc_id, parser_name, structurer)
+def parse_document_task(self, doc_id: str, parser_name: str, structurer: str = "auto", llm_plugin: str = ""):
+    logger.info("[parse_document_task] START doc_id=%s parser=%s structurer=%s llm=%s",
+                doc_id, parser_name, structurer, llm_plugin or "(default)")
 
     db: Session = SessionLocal()
     job: ParsingJob | None = None
@@ -86,7 +87,7 @@ def parse_document_task(self, doc_id: str, parser_name: str, structurer: str = "
             doc_type=doc.doc_type,
             parser_used=parser_name,
             structurer=structurer,
-            llm_plugin=settings.llm_plugin,
+            llm_plugin=llm_plugin or settings.llm_plugin,
             image_path_map=image_path_map,
         )
         _update_job(db, job, progress_pct=70.0)

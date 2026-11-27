@@ -35,9 +35,15 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     llama_parse_api_key: str = ""
 
+    # Gemini (official google-genai SDK)
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_embed_model: str = "gemini-embedding-001"
+
     # Ollama
     ollama_base_url: str = "http://host.docker.internal:11434"
     ollama_model: str = "llama3"
+    ollama_embed_model: str = "nomic-embed-text"      # `ollama pull nomic-embed-text`; used for RAG embeddings
+    ollama_vision_model: str = "llama3.2-vision"     # used for structurer=vision
 
     # Redis cache TTL (seconds)
     doc_cache_ttl: int = 3600

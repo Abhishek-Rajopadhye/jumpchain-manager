@@ -9,6 +9,7 @@ Handles:
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 from pathlib import Path
 
@@ -105,3 +106,83 @@ def save_uploaded_pdf(file_bytes: bytes, filename: str, doc_id: str) -> Path:
     dest.write_bytes(file_bytes)
     logger.info("[Storage] Uploaded PDF saved: %s", dest)
     return dest
+
+
+# ── Image uploads -> one image-only PDF ──────────────────────────────────────
+
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+
+
+def is_image_filename(name: str) -> bool:
+    return (name or "").lower().endswith(IMAGE_EXTENSIONS)
+
+
+def images_to_pdf(files: list[tuple[str, bytes]]) -> bytes:
+    """
+    Merge image files, in the order given, into one PDF with one page per image.
+
+    Each page has the image's own pixel size, so nothing is resampled apart from format normalisation
+    (JPEG stays JPEG, everything else becomes PNG; transparency is flattened onto white). The result
+    is an image-only PDF, which the rest of the pipeline already knows how to handle.
+
+    Raises ValueError for an empty list or a file that is not a readable image.
+    """
+    import fitz
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    if not files:
+        raise ValueError("No images were provided.")
+
+    pdf = fitz.open()
+    try:
+        for name, data in files:
+            try:
+                img = Image.open(io.BytesIO(data))
+                img.load()
+            except (UnidentifiedImageError, OSError) as exc:
+                raise ValueError(f"'{name}' is not a readable image.") from exc
+            was_jpeg = (img.format or "").upper() in ("JPEG", "MPO")
+            img = ImageOps.exif_transpose(img)            # honour phone-camera rotation
+            if img.mode in ("RGBA", "LA", "P"):
+                rgba = img.convert("RGBA")
+                flat = Image.new("RGB", rgba.size, (255, 255, 255))
+                flat.paste(rgba, mask=rgba.getchannel("A"))
+                img, was_jpeg = flat, False
+            else:
+                img = img.convert("RGB")
+            buf = io.BytesIO()
+            if was_jpeg:
+                img.save(buf, format="JPEG", quality=92)
+            else:
+                img.save(buf, format="PNG")
+            w, h = img.size
+            page = pdf.new_page(width=w, height=h)
+            page.insert_image(fitz.Rect(0, 0, w, h), stream=buf.getvalue())
+        return pdf.tobytes(deflate=True)
+    finally:
+        pdf.close()
+
+
+# ── Cleanup ───────────────────────────────────────────────────────────────────
+
+def delete_document_files(doc_id: str, upload_path: str | None = None) -> None:
+    """Best-effort removal of everything stored for a document. Never raises: leftovers are only wasted disk."""
+    import shutil
+
+    def attempt(what: str, fn) -> None:
+        try:
+            fn()
+        except FileNotFoundError:
+            pass
+        except Exception as exc:                                   # noqa: BLE001
+            logger.warning("[Storage] Could not remove %s for %s: %s", what, doc_id, exc)
+
+    attempt("parsed JSON", lambda: (Path(settings.docs_path) / f"{doc_id}.json").unlink())
+    attempt("images", lambda: shutil.rmtree(Path(settings.images_path) / doc_id, ignore_errors=True))
+    if upload_path:
+        attempt("uploaded file", lambda: Path(upload_path).unlink())
+
+    def drop_vectors() -> None:
+        from app.rag.vector_store import VectorStore
+        VectorStore(doc_id).delete_collection()                    # already logs and swallows its own failures
+    attempt("vector collection", drop_vectors)

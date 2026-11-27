@@ -99,12 +99,43 @@ class VectorStore:
         except Exception as exc:
             raise RuntimeError(f"ChromaDB query failed for doc '{self.doc_id}': {exc}") from exc
 
+    def reset(self, embedded_with: str = "") -> None:
+        """
+        Empty this document's collection and record which embedding plugin will fill it. Called before every
+        (re-)embedding: upserting alone would leave the options of an earlier parse behind, and vectors from
+        two different embedding models cannot be mixed (different dimensions, meaningless distances).
+        """
+        try:
+            client = _get_client()
+            try:
+                client.delete_collection(self.collection_name)
+            except Exception:                                   # noqa: BLE001 - nothing to delete the first time
+                pass
+            client.get_or_create_collection(self.collection_name, metadata={"embedded_with": embedded_with})
+        except Exception as exc:
+            raise RuntimeError(f"ChromaDB reset failed for doc '{self.doc_id}': {exc}") from exc
+
+    def embedded_with(self) -> str:
+        """The embedding plugin the collection was built with ('' if unknown, e.g. built before this was recorded)."""
+        try:
+            md = _get_client().get_or_create_collection(self.collection_name).metadata or {}
+            return str(md.get("embedded_with", ""))
+        except Exception:                                       # noqa: BLE001
+            return ""
+
     def delete_collection(self) -> None:
         try:
             client = _get_client()
             client.delete_collection(self.collection_name)
         except Exception as exc:
             logger.warning("Could not delete collection '%s': %s", self.collection_name, exc)
+
+    def try_count(self) -> int:
+        """Like count(), but raises RuntimeError when the store cannot be reached (so callers can tell 'empty' from 'down')."""
+        try:
+            return _get_client().get_or_create_collection(self.collection_name).count()
+        except Exception as exc:
+            raise RuntimeError(f"ChromaDB unreachable: {exc}") from exc
 
     def count(self) -> int:
         try:

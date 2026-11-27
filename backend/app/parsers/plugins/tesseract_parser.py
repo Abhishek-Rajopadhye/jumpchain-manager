@@ -95,4 +95,4 @@ class TesseractParser(BaseParser):
         )
 
         logger.info("[TesseractParser] Done — %d pages", len(pages))
-        return RawDocument(pages=pages, metadata=meta)
+        return RawDocument(pages=pages, metadata=meta, source_path=str(filepath))

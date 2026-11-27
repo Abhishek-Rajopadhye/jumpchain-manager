@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 # (table, column, SQL type)
 _ADDED_COLUMNS = [
     ("jump_sessions", "stipend_credit_json", "TEXT"),
+    ("ai_sessions", "run_json", "TEXT"),
 ]
 
 

@@ -24,7 +24,8 @@ _BUDGET_RE = re.compile(
     r"(?:start(?:ing)?\s+(?:budget|with|points?)|"
     r"receive|begin\s+with|given|have)\s+"
     r"(?P<amount>\d[\d,]*)\s+"
-    r"(?P<currency>[A-Z]{1,4}P?(?:\s+Points?)?)",
+    # The keyword part is case-insensitive, the currency is not: "have 1 discount" must not read as "1 DISC".
+    r"(?P<currency>(?-i:[A-Z]{1,4}P?)(?:\s+Points?)?)\b",
     re.IGNORECASE,
 )
 

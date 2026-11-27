@@ -136,6 +136,7 @@ CREATE TABLE IF NOT EXISTS ai_sessions (
     response      TEXT,
     docs_used     TEXT DEFAULT '[]',
     llm_plugin    TEXT,
+    run_json      TEXT,
     created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 

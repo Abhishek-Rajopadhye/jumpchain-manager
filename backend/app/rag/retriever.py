@@ -13,11 +13,11 @@ stack — degraded relevance, but never a hard failure.
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 
 from app.llm.base import BaseLLM, get_llm
 from app.parsers.schema import ParsedDocument
+from app.rag.keyword import Bm25Index
 from app.rag.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,9 @@ class RetrievedChunk:
     section_type: str
     text: str
     score: float            # higher is better, normalised loosely
-    source: str              # "vector" | "keyword"
+    source: str              # "vector" | "keyword" | "hybrid" | "graph"
+    doc_id: str = ""         # the document this option belongs to (retrieval never mixes documents' options)
+    reason: str = ""         # why it is in the context, e.g. "named in the question", "prerequisite of X"
 
 
 def retrieve(
@@ -81,6 +83,9 @@ def _vector_retrieve(query: str, doc_ids: list[str], llm: BaseLLM, top_k: int) -
 
         for h in hits:
             meta = h["metadata"]
+            if meta.get("doc_id", doc_id) != doc_id:      # isolation guard: a hit from another document is never used
+                logger.warning("Dropped a vector hit from doc %s found in the collection of doc %s.", meta.get("doc_id"), doc_id)
+                continue
             # Chroma distance: lower = closer. Convert to a 0-1-ish score.
             score = 1.0 / (1.0 + h["distance"])
             all_hits.append(
@@ -92,6 +97,7 @@ def _vector_retrieve(query: str, doc_ids: list[str], llm: BaseLLM, top_k: int) -
                     text=h["text"],
                     score=score,
                     source="vector",
+                    doc_id=doc_id,
                 )
             )
 
@@ -102,13 +108,8 @@ def _vector_retrieve(query: str, doc_ids: list[str], llm: BaseLLM, top_k: int) -
 def _keyword_retrieve(
     query: str, doc_ids: list[str], parsed_docs: dict[str, ParsedDocument], top_k: int
 ) -> list[RetrievedChunk]:
-    """Simple term-overlap scoring as a degraded fallback."""
-    query_terms = set(re.findall(r"[a-z0-9]+", query.lower()))
-    if not query_terms:
-        return []
-
+    """BM25 over each document's options (see rag/keyword.py); the best hit of every document scores 1.0."""
     scored: list[RetrievedChunk] = []
-
     for doc_id in doc_ids:
         doc = parsed_docs.get(doc_id)
         if not doc:
@@ -116,26 +117,12 @@ def _keyword_retrieve(
             doc = load_parsed_document(doc_id)
         if not doc:
             continue
-
-        for section in doc.sections:
-            for opt in section.options:
-                haystack = f"{opt.title} {opt.description}".lower()
-                opt_terms = set(re.findall(r"[a-z0-9]+", haystack))
-                overlap = query_terms & opt_terms
-                if not overlap:
-                    continue
-                score = len(overlap) / max(len(query_terms), 1)
-                scored.append(
-                    RetrievedChunk(
-                        option_id=opt.id,
-                        option_title=opt.title,
-                        section_title=section.title,
-                        section_type=section.type,
-                        text=f"{opt.title}: {opt.description}",
-                        score=score,
-                        source="keyword",
-                    )
-                )
-
+        where = {o.id: (s, o) for s in doc.sections for o in s.options}
+        for opt_id, score in Bm25Index(doc).search(query, top_k):
+            section, opt = where[opt_id]
+            scored.append(RetrievedChunk(
+                option_id=opt.id, option_title=opt.title, section_title=section.title, section_type=section.type,
+                text=f"{opt.title}: {opt.description}", score=score, source="keyword", doc_id=doc_id,
+            ))
     scored.sort(key=lambda c: c.score, reverse=True)
     return scored[:top_k]

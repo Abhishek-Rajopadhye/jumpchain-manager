@@ -1,10 +1,12 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
+from app.services.errors import DomainError
 from app.api.routes import health, documents, characters, sessions, ai
-from app.api.routes import users, jumpchains, jump
+from app.api.routes import users, jumpchains, jump, system, graph
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -20,6 +22,12 @@ app = FastAPI(
     version="5.0.0",
     description="Full-stack platform for parsing, managing, and AI-assisted Jumpchain adventures.",
 )
+
+@app.exception_handler(DomainError)
+async def domain_error_handler(_request: Request, exc: DomainError):
+    """Services raise DomainError; every route gets the same {detail} body the old HTTPExceptions produced."""
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -37,6 +45,8 @@ app.include_router(jumpchains.router)
 app.include_router(sessions.router)
 app.include_router(jump.router)
 app.include_router(ai.router)
+app.include_router(system.router)
+app.include_router(graph.router)
 
 
 @app.get("/", tags=["infra"])

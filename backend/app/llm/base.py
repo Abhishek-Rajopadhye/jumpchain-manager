@@ -10,6 +10,7 @@ from __future__ import annotations
 import abc
 import importlib
 import logging
+from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +20,13 @@ _PLUGIN_REGISTRY: dict[str, str] = {
     "gemini":   "app.llm.plugins.gemini_llm.GeminiLLM",
     "openai":   "app.llm.plugins.openai_llm.OpenAILLM",
 }
+
+
+@dataclass
+class ImagePart:
+    """An image sent to a vision-capable model."""
+    data: bytes
+    mime_type: str = "image/png"
 
 
 class BaseLLM(abc.ABC):
@@ -66,9 +74,32 @@ class BaseLLM(abc.ABC):
             RuntimeError: on API/connection failure.
         """
 
+    def chat_json(self, system_prompt: str, user_prompt: str, max_tokens: int = 1024, temperature: float = 0.0) -> str:
+        """
+        Like chat(), but asks the provider to return syntactically valid JSON when it has a mode for that
+        (Ollama `format: json`, Gemini `response_mime_type`). Providers without one fall back to chat(); callers
+        must still parse defensively either way.
+        """
+        return self.chat(system_prompt, user_prompt, max_tokens=max_tokens, temperature=temperature)
+
     def supports_embeddings(self) -> bool:
         """Override to return False if embed() always raises."""
         return True
+
+    def supports_vision(self) -> bool:
+        """True if chat_with_images() works (needed for structurer=vision)."""
+        return False
+
+    def chat_with_images(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[ImagePart],
+        max_tokens: int = 4096,
+        json_output: bool = False,
+    ) -> str:
+        """Single-turn completion where the user turn includes images. Vision-capable plugins override this."""
+        raise NotImplementedError(f"{type(self).__name__} does not support image input.")
 
 
 def get_llm(name: str) -> BaseLLM:

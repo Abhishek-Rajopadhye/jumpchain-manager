@@ -68,7 +68,7 @@ def client(monkeypatch):
 
     fastapi_app.dependency_overrides[get_db] = _get_db
     # Avoid Redis / disk: hand the engine and the starting-budget grant the doc directly.
-    monkeypatch.setattr("app.api.routes.jump.load_doc_for_engine", lambda doc_id: DOC)
+    monkeypatch.setattr("app.services.jump_service.load_doc_for_engine", lambda doc_id: DOC)
     monkeypatch.setattr("app.storage.file_storage.load_parsed_document", lambda doc_id: DOC)
 
     db = Session()

@@ -27,7 +27,7 @@ from app.parsers.textutil import collapse_ws, norm_name, slugify
 
 _BUDGET_RE = re.compile(
     r"(?:take|start(?:ing)?(?:\s+with)?|begin(?:\s+with)?|receive|gain|given|you\s+have|standard|budget\s+of|allowance\s+of)"
-    r"\s+(?:a\s+|an\s+|the\s+)?(?:[A-Za-z]+\s+){0,2}?(\d[\d,]*)\s*(CP|[A-Z]{1,3}P)\b",
+    r"\s+(?:a\s+|an\s+|the\s+)?(?:[A-Za-z]+\s+){0,2}?(\d[\d,]*)\s*((?-i:CP|cp|[A-Z]{1,3}P))\b",
     re.I,
 )
 
@@ -45,7 +45,8 @@ def detect_budget(full_text: str, warnings: list[str]) -> list[CurrencyDef]:
             )
         return [CurrencyDef(name=best[1], starting_budget=best[0])]
     legacy = detect_currencies(intro)
-    warnings.append(f"No clear starting-budget statement found; assumed {legacy[0].starting_budget:.0f} {legacy[0].name}.")
+    warnings.append(f"No clear starting-budget statement found; assumed {legacy[0].starting_budget:.0f} {legacy[0].name}. "
+                    "Set the real amount from the document details (the pencil next to the budget).")
     return legacy[:1]
 
 
@@ -129,9 +130,13 @@ def assemble(
     full_text: str,
     page_count: int,
     warnings: Optional[list[str]] = None,
+    budget_hint: Optional[tuple[float, str]] = None,
 ) -> ParsedDocument:
     warnings = list(warnings or [])
-    currencies = detect_budget(full_text, warnings)
+    if budget_hint:
+        currencies = [CurrencyDef(name=budget_hint[1], starting_budget=budget_hint[0])]
+    else:
+        currencies = detect_budget(full_text, warnings)
     main_cur = currencies[0].name
 
     # sections in order of appearance (including ones that only have notes)

@@ -12,7 +12,7 @@ from app.llm.base import BaseLLM
 from app.parsers.schema import RawDocument, RawDocumentMeta, RawPage
 from app.parsers.structuring.entries import parse_title
 from app.parsers.structuring.llm_structurer import (
-    LLMEntry, extract_json, make_chunks, parse_entries, structure_with_llm,
+    SYSTEM_PROMPT, LLMEntry, ground_entry, extract_json, make_chunks, parse_entries, structure_with_llm,
 )
 
 MARKED = "\n\n".join([
@@ -192,13 +192,13 @@ class TestStructureWithLLM:
         assert not any("unusable" in w for w in doc.parse_warnings)
 
     def test_falls_back_to_layout_for_a_chunk_when_the_model_keeps_failing(self):
-        llm = ScriptedLLM(script=["nope", "still nope", "nothing"])
+        llm = ScriptedLLM(script=["nope"] * 60)               # keeps failing even when the chunk is split down to single paragraphs
         doc = structure_with_llm(_raw(), "d", "D", "jumpchain", "pymupdf", "scripted", llm=llm)
         assert len(_opts(doc)) == 6                                    # layout fallback recovered everything
         assert any("used the layout structurer" in w for w in doc.parse_warnings)
 
     def test_skips_chunk_and_says_so_when_no_fallback_exists(self):
-        llm = ScriptedLLM(script=["nope", "nope", "nope"])
+        llm = ScriptedLLM(script=["nope"] * 60)
         doc = structure_with_llm(_raw("A: x.\n\nB: y.", unmarked=True), "d", "D", "jumpchain", "tesseract", "scripted", llm=llm)
         assert doc.n_options() == 0
         assert any("skipped" in w for w in doc.parse_warnings)
@@ -278,3 +278,73 @@ class TestDispatch:
         monkeypatch.setattr("app.llm.base.get_llm", lambda name: ScriptedLLM())
         d = structure_document(_raw(), "d", "D", "jumpchain", "pymupdf", structurer="llm", llm_plugin="ollama")
         assert d.structurer_used == "llm:ollama" and d.n_options() == 6
+
+
+# ── robustness against weak models ────────────────────────────────────────────
+
+class TestSplitAndRetry:
+    def test_a_chunk_that_keeps_failing_is_asked_again_in_smaller_pieces(self):
+        llm = ScriptedLLM(script=["{bad json,,"] * 3)              # the whole chunk fails 3 times, then the model behaves
+        doc = structure_with_llm(_raw(), "d", "D", "jumpchain", "pymupdf", "scripted", llm=llm)
+        assert len(_opts(doc)) == 6
+        assert any("asked again in 2 smaller pieces" in w for w in doc.parse_warnings)
+        assert not any("layout structurer" in w for w in doc.parse_warnings)          # no fallback was needed
+        assert len(llm.calls) == 3 + 2
+
+    def test_only_the_piece_that_still_fails_falls_back_to_the_layout_structurer(self):
+        llm = ScriptedLLM(script=["x"] * 3 + ["{\"entries\": []}"] + ["x"] * 60)   # whole chunk fails, half 1 is empty, half 2 never works
+        doc = structure_with_llm(_raw(), "d", "D", "jumpchain", "pymupdf", "scripted", llm=llm)
+        assert any("layout structurer for paragraphs" in w for w in doc.parse_warnings)
+        assert len(_opts(doc)) >= 1
+
+    def test_json_mode_is_requested_when_the_provider_has_one(self):
+        class JsonAware(ScriptedLLM):
+            json_calls = 0
+
+            def chat_json(self, *a, **k):
+                JsonAware.json_calls += 1
+                return super().chat(*a, **k)
+        structure_with_llm(_raw(), "d", "D", "jumpchain", "pymupdf", "scripted", llm=JsonAware())
+        assert JsonAware.json_calls >= 1
+
+
+class TestGrounding:
+    def test_the_prompt_contains_no_names_from_real_documents(self):
+        """Regression: the old examples ("Squaddie", "Non-Com", "Officer") were copied into other documents' options."""
+        for name in ("Squaddie", "Non-Com", "Officer"):
+            assert name not in SYSTEM_PROMPT
+
+    def test_names_that_are_not_in_the_document_are_dropped(self):
+        le = LLMEntry.model_validate({"title": "Gas Powerplant", "free_for": ["Squaddie", "Alpha"], "restricted_to": ["Mecha-Suit"],
+                                      "discount_for": ["here"], "requirements": ["Quick Study", "Imaginary Perk"]})
+        dropped: list[str] = []
+        ground_entry(le, " the alpha rank gets quick study for free ", dropped)
+        assert (le.free_for, le.restricted_to, le.discount_for, le.requirements) == (["Alpha"], [], [], ["Quick Study"])
+        assert sorted(dropped) == ["Gas Powerplant → Imaginary Perk", "Gas Powerplant → Mecha-Suit",
+                                   "Gas Powerplant → Squaddie", "Gas Powerplant → here"]
+
+    def test_punctuation_and_case_do_not_defeat_grounding(self):
+        le = LLMEntry.model_validate({"title": "X", "restricted_to": ["Mecha-Suit"], "free_for": ["ALL RANKS"]})
+        ground_entry(le, " the mecha suit pilots and every rank ", [])
+        assert le.restricted_to == ["Mecha-Suit"] and le.free_for == ["ALL RANKS"]
+
+    def test_an_invented_name_never_reaches_the_document_and_is_reported(self):
+        class Inventor(ScriptedLLM):
+            def _answer(self, prompt):
+                data = json.loads(super()._answer(prompt))
+                for e in data["entries"]:
+                    e["free_for"] = ["Squaddie", "Ghost Division"]            # "Ghost Division" is in no document
+                return json.dumps(data)
+        doc = structure_with_llm(_raw(), "d", "D", "jumpchain", "pymupdf", "scripted", llm=Inventor())
+        assert any("appear nowhere in the document" in w and "Ghost Division" in w for w in doc.parse_warnings)
+        assert not any("could not be matched" in w and "Ghost Division" in w for w in doc.parse_warnings)
+        sq = next(o for o in _opts(doc).values() if o.title == "Squaddie")
+        assert any(d.applies_to for o in _opts(doc).values() for d in o.discounts) or sq        # real names still resolve
+
+
+class TestTitleCleanup:
+    @pytest.mark.parametrize("raw,clean", [("--Singing In the Bullet Rain", "Singing In the Bullet Rain"),
+                                           ("  • Basic Training", "Basic Training"), ("- Name", "Name"), ("Plain", "Plain"),
+                                           ("Self-Reliant", "Self-Reliant")])
+    def test_leading_markers_are_removed_but_inner_hyphens_stay(self, raw, clean):
+        assert LLMEntry.model_validate({"title": raw}).title == clean

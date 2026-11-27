@@ -73,19 +73,19 @@ class SessionRepository(BaseRepository[JumpSession]):
         # Reverse currency expenditure from selections
         for sel in session.selections:
             if sel.currency_used and sel.cost_paid:
-                self._adjust_currency(
+                self.adjust_currency(
                     session.character_id, sel.currency_used, spent_delta=-sel.cost_paid
                 )
 
         # The wallet was credited for stipend usage; selections were just refunded in full, so undo the credit
         import json
         for cur, amount in json.loads(session.stipend_credit_json or "{}").items():
-            self._adjust_currency(session.character_id, cur, spent_delta=float(amount))
+            self.adjust_currency(session.character_id, cur, spent_delta=float(amount))
         session.stipend_credit_json = None
 
         # Reverse grants
         for grant in session.currency_grants:
-            self._adjust_currency(
+            self.adjust_currency(
                 session.character_id, grant.currency_name, total_delta=-grant.amount
             )
 
@@ -112,7 +112,7 @@ class SessionRepository(BaseRepository[JumpSession]):
             source_label=source_label or None,
         )
         self.db.add(grant)
-        self._adjust_currency(session.character_id, currency_name, total_delta=amount)
+        self.adjust_currency(session.character_id, currency_name, total_delta=amount)
         self.db.commit()
         self.db.refresh(grant)
         return grant
@@ -131,7 +131,7 @@ class SessionRepository(BaseRepository[JumpSession]):
         """Reverse a grant: take the amount back out of the wallet and delete the ledger row."""
         sess = self.db.get(JumpSession, grant.session_id)
         if sess:
-            self._adjust_currency(sess.character_id, grant.currency_name, total_delta=-grant.amount)
+            self.adjust_currency(sess.character_id, grant.currency_name, total_delta=-grant.amount)
         self.db.delete(grant)
         self.db.commit()
 
@@ -151,7 +151,7 @@ class SessionRepository(BaseRepository[JumpSession]):
                     source_label="Starting Budget",
                 )
                 self.db.add(grant)
-                self._adjust_currency(
+                self.adjust_currency(
                     session.character_id,
                     currency_def.name,
                     total_delta=currency_def.starting_budget,
@@ -162,7 +162,7 @@ class SessionRepository(BaseRepository[JumpSession]):
                 "Could not grant starting budget for session %s: %s", session.id, exc
             )
 
-    def _adjust_currency(
+    def adjust_currency(
         self,
         character_id: str,
         currency_name: str,

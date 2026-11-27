@@ -44,6 +44,7 @@ class RawDocument(BaseModel):
     """Output of BaseParser.parse() — unstructured, per-page content."""
     pages: list[RawPage]
     metadata: RawDocumentMeta
+    source_path: str = ""      # the file that was parsed, so later stages (vision) can re-read the page images
 
 
 # ─── Structured document (output of the structuring pipeline) ─────────────────

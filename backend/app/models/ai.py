@@ -35,6 +35,8 @@ class AISession(Base):
     response:     Mapped[Optional[str]] = mapped_column(Text)
     docs_used:    Mapped[str]           = mapped_column(Text, default="[]")  # JSON list of doc_ids
     llm_plugin:   Mapped[Optional[str]] = mapped_column(String)
+    # JSON: how the answer was grounded (retrieval mode, intent, sources with reasons, timings); NULL for older rows
+    run_json:     Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at:   Mapped[datetime]      = mapped_column(DateTime, default=func.now())
 
     character: Mapped[Optional[Character]] = relationship("Character", back_populates="ai_sessions")

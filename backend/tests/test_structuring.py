@@ -236,3 +236,24 @@ class TestSignedCostsAndPreamble:
         assert parsed.currencies[0].starting_budget == 1000.0
         intro = next(s for s in parsed.sections if s.title == "Introduction")
         assert "1000 CP" in intro.section_notes
+
+
+class TestBudgetDoesNotMistakeWordsForCurrencies:
+    """Regression: "have 1 discount" produced a bogus currency "DISC" with a budget of 1."""
+
+    def test_a_lowercase_word_is_not_a_currency(self):
+        names = [c.name for c in detect_currencies("As a Jumper you have 1 discount on your first perk. You receive 3 gadgets.")]
+        assert names == ["CP"] and "DISC" not in names           # nothing real found: the documented default
+
+    def test_a_real_budget_next_to_such_words_still_wins(self):
+        cur = detect_currencies("You have 1 discount to use. You begin with 700 CP.")
+        assert [(c.name, c.starting_budget) for c in cur][0] == ("CP", 700.0)
+
+    def test_assemble_budget_ignores_lowercase_words_too(self):
+        from app.parsers.structuring.assemble import detect_budget
+        warnings: list[str] = []
+        cur = detect_budget("You have 5 map pieces. Take 2 gap items.", warnings)
+        assert [c.name for c in cur] == ["CP"] and any("No clear starting-budget" in w and "pencil" in w for w in warnings)
+
+    def test_an_all_caps_word_longer_than_a_currency_is_not_one(self):
+        assert [c.name for c in detect_currencies("You have 1 DISCOUNT.")] == ["CP"]

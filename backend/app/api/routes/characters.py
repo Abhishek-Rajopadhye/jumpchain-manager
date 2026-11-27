@@ -7,6 +7,7 @@ Endpoints:
   GET    /api/characters/{id}               Character detail
   PATCH  /api/characters/{id}               Update name/description/notes
   DELETE /api/characters/{id}               Delete character
+  GET    /api/characters/{id}/overview      Summary, wallets, inventory, jump history with picks
   GET    /api/characters/{id}/history       Aggregated jump history
   GET    /api/characters/{id}/currencies    Currency wallets
   GET    /api/characters/{id}/items         Inventory
@@ -16,7 +17,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
+from app.api.deps import or_404
 from app.db.database import get_db
+from app.engine.overview import _Docs, character_overview, character_summary
 from app.repositories.character_repo import CharacterRepository
 
 router = APIRouter(prefix="/api/characters", tags=["characters"])
@@ -55,11 +58,6 @@ def _char_out(char) -> dict:
         "notes": char.notes, "created_at": char.created_at.isoformat(),
     }
 
-def _or_404(obj, label: str):
-    if not obj:
-        raise HTTPException(status_code=404, detail=f"{label} not found.")
-    return obj
-
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
@@ -77,20 +75,21 @@ async def create_character(body: CharacterCreate, db: Session = Depends(get_db))
 async def list_characters(user_id: Optional[str] = None, db: Session = Depends(get_db)):
     repo = CharacterRepository(db)
     chars = repo.list_for_user(user_id) if user_id else repo.list_all()
-    return [_char_out(c) for c in chars]
+    docs = _Docs(db)                       # parsed documents are read once per request, not once per card
+    return [{**_char_out(c), "summary": character_summary(db, c.id, docs)} for c in chars]
 
 
 @router.get("/{character_id}")
 async def get_character(character_id: str, db: Session = Depends(get_db)):
     repo = CharacterRepository(db)
-    char = _or_404(repo.get(character_id), "Character")
+    char = or_404(repo.get(character_id), "Character")
     return _char_out(char)
 
 
 @router.patch("/{character_id}")
 async def update_character(character_id: str, body: CharacterUpdate, db: Session = Depends(get_db)):
     repo = CharacterRepository(db)
-    char = _or_404(repo.get(character_id), "Character")
+    char = or_404(repo.get(character_id), "Character")
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
     char = repo.update(char, **updates)
     return _char_out(char)
@@ -99,14 +98,21 @@ async def update_character(character_id: str, body: CharacterUpdate, db: Session
 @router.delete("/{character_id}", status_code=204)
 async def delete_character(character_id: str, db: Session = Depends(get_db)):
     repo = CharacterRepository(db)
-    char = _or_404(repo.get(character_id), "Character")
+    char = or_404(repo.get(character_id), "Character")
     repo.delete(char)
+
+
+@router.get("/{character_id}/overview")
+async def character_overview_route(character_id: str, db: Session = Depends(get_db)):
+    """Everything the character page needs: summary, wallets, inventory and the jump history with picks."""
+    char = or_404(CharacterRepository(db).get(character_id), "Character")
+    return character_overview(db, char)
 
 
 @router.get("/{character_id}/history")
 async def character_history(character_id: str, db: Session = Depends(get_db)):
     repo = CharacterRepository(db)
-    _or_404(repo.get(character_id), "Character")
+    or_404(repo.get(character_id), "Character")
     return repo.get_history(character_id)
 
 

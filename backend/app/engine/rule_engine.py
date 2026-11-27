@@ -228,7 +228,6 @@ class RuleEngine:
         for cur_def in self._doc.currencies:
             name = cur_def.name
             available = snap.currency_available.get(name, 0.0)
-            total = available + snap.currency_available.get(f"_spent_{name}", 0.0)
             result[name] = {
                 "name": name,
                 "starting_budget": cur_def.starting_budget,
@@ -295,13 +294,12 @@ class RuleEngine:
 
                 reason = ""
                 if not selected:
-                    name = lambda i: self._option_map[i].title if i in self._option_map else i
                     if unmet:
-                        reason = "Requires " + ", ".join(name(i) for i in unmet)
+                        reason = "Requires " + ", ".join(self._title(i) for i in unmet)
                     elif not restriction_ok:
-                        reason = "Only available to: " + ", ".join(name(i) for i in opt.restricted_to if i in self._option_map)
+                        reason = "Only available to: " + ", ".join(self._title(i) for i in opt.restricted_to if i in self._option_map)
                     elif conflicts:
-                        reason = "Incompatible with " + ", ".join(name(i) for i in conflicts)
+                        reason = "Incompatible with " + ", ".join(self._title(i) for i in conflicts)
                     elif not affordable:
                         reason = f"Not enough {opt.currency}: needs {global_cost:g} from the main budget ({available:g} left)"
 
@@ -344,6 +342,30 @@ class RuleEngine:
         return states
 
     # ── Private helpers ───────────────────────────────────────────────────────
+
+    # ── Public lookups (routes must not reach into the private maps) ─────────
+
+    def get_option(self, option_id: str):
+        """The ParsedOption with this id, or None."""
+        return self._option_map.get(option_id)
+
+    def get_section(self, section_id: str):
+        return self._section_map.get(section_id)
+
+    def section_of(self, option_id: str):
+        """The ParsedSection an option sits in, or None."""
+        return self._section_map.get(self._option_to_section.get(option_id) or "")
+
+    def option_title(self, option_id: str) -> str:
+        """The option's title, or its id when it is unknown."""
+        opt = self._option_map.get(option_id)
+        return opt.title if opt else option_id
+
+    _title = option_title                               # internal alias used by get_option_states
+
+    def restriction_met(self, opt: ParsedOption, snap: SessionSnapshot) -> bool:
+        """Is the option's 'only for X' restriction satisfied by what is selected? (True when it has none.)"""
+        return self._restriction_ok(opt, snap)
 
     def _restriction_ok(self, opt: ParsedOption, snap: SessionSnapshot) -> bool:
         """An option with restricted_to needs at least one of those options selected."""

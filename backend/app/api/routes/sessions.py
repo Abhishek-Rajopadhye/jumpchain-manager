@@ -17,6 +17,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session as DBSession
+from app.api.deps import or_404
 from app.db.database import get_db
 from app.engine.ledger import sync_session
 from app.repositories.session_repo import SessionRepository
@@ -24,11 +25,6 @@ from app.repositories.selection_repo import SelectionRepository
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
-
-def _or_404(obj, label="Resource"):
-    if not obj:
-        raise HTTPException(status_code=404, detail=f"{label} not found.")
-    return obj
 
 def _sel_out(s) -> dict:
     return {
@@ -104,14 +100,14 @@ async def list_sessions(
 @router.get("/{session_id}")
 async def get_session(session_id: str, db: DBSession = Depends(get_db)):
     repo = SessionRepository(db)
-    sess = _or_404(repo.get_with_selections(session_id), "Session")
+    sess = or_404(repo.get_with_selections(session_id), "Session")
     return _session_out(sess, include_selections=True)
 
 
 @router.post("/{session_id}/complete")
 async def complete_session(session_id: str, db: DBSession = Depends(get_db)):
     repo = SessionRepository(db)
-    sess = _or_404(repo.get(session_id), "Session")
+    sess = or_404(repo.get(session_id), "Session")
     if sess.status != "in_progress":
         raise HTTPException(status_code=409, detail=f"Session is already '{sess.status}'.")
     sess = repo.complete_session(sess)
@@ -121,7 +117,7 @@ async def complete_session(session_id: str, db: DBSession = Depends(get_db)):
 @router.post("/{session_id}/abandon")
 async def abandon_session(session_id: str, db: DBSession = Depends(get_db)):
     repo = SessionRepository(db)
-    sess = _or_404(repo.get_with_selections(session_id), "Session")
+    sess = or_404(repo.get_with_selections(session_id), "Session")
     if sess.status != "in_progress":
         raise HTTPException(status_code=409, detail=f"Session is already '{sess.status}'.")
     sess = repo.abandon_session(sess)
@@ -140,7 +136,7 @@ async def add_selection(
 ):
     sess_repo = SessionRepository(db)
     sel_repo  = SelectionRepository(db)
-    sess = _or_404(sess_repo.get(session_id), "Session")
+    sess = or_404(sess_repo.get(session_id), "Session")
     if sess.status != "in_progress":
         raise HTTPException(status_code=409, detail="Cannot add selections to a closed session.")
     try:
@@ -166,10 +162,10 @@ async def remove_selection(
 ):
     sess_repo = SessionRepository(db)
     sel_repo  = SelectionRepository(db)
-    sess = _or_404(sess_repo.get(session_id), "Session")
+    sess = or_404(sess_repo.get(session_id), "Session")
     if sess.status != "in_progress":
         raise HTTPException(status_code=409, detail="Cannot modify a closed session.")
-    sel = _or_404(sel_repo.get(selection_id), "Selection")
+    sel = or_404(sel_repo.get(selection_id), "Selection")
     if sel.session_id != session_id:
         raise HTTPException(status_code=400, detail="Selection does not belong to this session.")
     sel_repo.remove(sel, sess.character_id)
@@ -179,7 +175,7 @@ async def remove_selection(
 @router.post("/{session_id}/grants", status_code=201)
 async def add_grant(session_id: str, body: GrantBody, db: DBSession = Depends(get_db)):
     repo = SessionRepository(db)
-    sess = _or_404(repo.get(session_id), "Session")
+    sess = or_404(repo.get(session_id), "Session")
     if sess.status != "in_progress":
         raise HTTPException(status_code=409, detail="Cannot grant currency to a closed session.")
     grant = repo.add_currency_grant(sess, body.currency_name, body.amount, body.source_label)

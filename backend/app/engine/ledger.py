@@ -43,7 +43,7 @@ def sync_stipend_credit(db: DBSession, session: JumpSession, engine: RuleEngine)
     for cur in set(new) | set(old):
         delta = new.get(cur, 0.0) - old.get(cur, 0.0)
         if abs(delta) > 1e-9:
-            repo._adjust_currency(session.character_id, cur, spent_delta=-delta)
+            repo.adjust_currency(session.character_id, cur, spent_delta=-delta)
     session.stipend_credit_json = json.dumps(new)
     db.commit()
     return new

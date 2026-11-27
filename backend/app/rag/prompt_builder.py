@@ -24,7 +24,10 @@ SYSTEM_PREAMBLE = (
     "items, origins, and drawbacks that appear in the CONTEXT section below — "
     "never invent option names, costs, or effects that aren't given to you. "
     "If the context doesn't contain enough information to answer well, say so "
-    "plainly rather than guessing."
+    "plainly rather than guessing. When a RELATIONS section is present, its lines are "
+    "rules taken directly from the document (prerequisites, restrictions, conflicts, "
+    "discounts): trust them over your own inference and check them before recommending "
+    "an option."
 )
 
 
@@ -33,6 +36,7 @@ def build_prompt(
     chunks: list[RetrievedChunk],
     budget_summary: dict | None = None,
     character_name: str = "",
+    facts: list[str] | None = None,
 ) -> tuple[str, str]:
     """
     Build the (system_prompt, user_prompt) pair for a build suggestion.
@@ -51,6 +55,7 @@ def build_prompt(
     user = (
         f"Character: {character_name or 'Unnamed Jumper'}\n\n"
         f"Budget:\n{budget_text}\n\n"
+        f"{_format_facts(facts)}"
         f"CONTEXT (available options):\n{context}\n\n"
         f"Request: {query}"
     )
@@ -63,6 +68,7 @@ def critique_prompt(
     chunks: list[RetrievedChunk],
     selected_options: list[dict],
     budget_summary: dict | None = None,
+    facts: list[str] | None = None,
 ) -> tuple[str, str]:
     """
     Build the (system_prompt, user_prompt) pair for a build critique.
@@ -89,6 +95,7 @@ def critique_prompt(
     user = (
         f"Current selections:\n{selections_text}\n\n"
         f"Budget:\n{budget_text}\n\n"
+        f"{_format_facts(facts)}"
         f"CONTEXT (other available options for reference):\n{context}\n\n"
         f"Request: {query or 'Please critique this build.'}"
     )
@@ -96,12 +103,19 @@ def critique_prompt(
     return system, user
 
 
+def _format_facts(facts: list[str] | None) -> str:
+    if not facts:
+        return ""
+    return "RELATIONS (rules from the document):\n" + "\n".join(f"- {f}" for f in facts) + "\n\n"
+
+
 def _format_chunks(chunks: list[RetrievedChunk]) -> str:
     if not chunks:
         return "(no relevant options found)"
     lines = []
     for c in chunks:
-        lines.append(f"[{c.section_title} / {c.option_title}]\n{c.text}\n")
+        why = f" (included because: {c.reason})" if c.reason else ""
+        lines.append(f"[{c.section_title} / {c.option_title}]{why}\n{c.text}\n")
     return "\n".join(lines)
 
 

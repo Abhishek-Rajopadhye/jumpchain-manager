@@ -7,10 +7,12 @@ import DashboardIcon from '@mui/icons-material/Dashboard'
 import LibraryBooksIcon from '@mui/icons-material/LibraryBooks'
 import PeopleIcon from '@mui/icons-material/People'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
+import HubIcon from '@mui/icons-material/Hub'
 import SettingsIcon from '@mui/icons-material/Settings'
 import MenuIcon from '@mui/icons-material/Menu'
 import FlashOnIcon from '@mui/icons-material/FlashOn'
 import { useNavigate, useLocation } from 'react-router'
+import { brand, surface } from '../../tokens'
 
 const DRAWER_WIDTH = 224
 
@@ -18,6 +20,7 @@ const NAV = [
   { label: 'Dashboard',  icon: <DashboardIcon fontSize="small" />,     path: '/' },
   { label: 'Library',    icon: <LibraryBooksIcon fontSize="small" />,   path: '/library' },
   { label: 'Characters', icon: <PeopleIcon fontSize="small" />,          path: '/characters' },
+  { label: 'Graph',      icon: <HubIcon fontSize="small" />,            path: '/graph' },
   { label: 'AI',         icon: <AutoAwesomeIcon fontSize="small" />,    path: '/ai' },
   { label: 'Settings',   icon: <SettingsIcon fontSize="small" />,       path: '/settings' },
 ]
@@ -36,9 +39,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         elevation={0}
         sx={{
           zIndex: t => t.zIndex.drawer + 1,
-          bgcolor: 'rgba(8,11,16,0.85)',
+          bgcolor: surface.chrome,
           backdropFilter: 'blur(12px)',
-          borderBottom: '1px solid rgba(255,255,255,0.06)',
+          borderBottom: `1px solid ${surface.hairline}`,
         }}
       >
         <Toolbar sx={{ gap: 1.5 }}>
@@ -48,7 +51,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 1 }}>
             <Box sx={{
               width: 28, height: 28, borderRadius: '7px',
-              background: 'linear-gradient(135deg, #7c4dff, #00bcd4)',
+              background: `linear-gradient(135deg, ${brand.primary}, ${brand.secondary})`,
               display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}>
               <FlashOnIcon sx={{ fontSize: 16, color: '#fff' }} />
@@ -76,8 +79,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           width: w, flexShrink: 0,
           '& .MuiDrawer-paper': {
             width: w, boxSizing: 'border-box',
-            bgcolor: 'rgba(8,11,16,0.95)',
-            borderRight: '1px solid rgba(255,255,255,0.06)',
+            bgcolor: surface.chrome,
+            borderRight: `1px solid ${surface.hairline}`,
             transition: 'width 0.2s ease',
             overflowX: 'hidden',
           },
@@ -102,7 +105,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                       '& .MuiListItemIcon-root': { color: 'primary.light' },
                       '& .MuiListItemText-primary': { color: 'primary.light', fontWeight: 700 },
                     },
-                    '&:hover': { bgcolor: 'rgba(255,255,255,0.05)' },
+                    '&:hover': { bgcolor: surface.hover },
                   }}
                 >
                   <Tooltip title={collapsed ? label : ''} placement="right">
@@ -126,7 +129,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
         {!collapsed && (
           <>
-            <Divider sx={{ borderColor: 'rgba(255,255,255,0.06)' }} />
+            <Divider sx={{ borderColor: 'divider' }} />
             <Box sx={{ px: 2, py: 1.5 }}>
               <Typography variant="caption" sx={{
                 color: "text.secondary"

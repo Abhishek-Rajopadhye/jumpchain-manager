@@ -59,11 +59,11 @@ _SECTION_RULES: list[tuple[str, re.Pattern]] = [(t, re.compile(p, re.I)) for t, 
     ("drawbacks",  r"drawback|flaw|disadvantage|complication"),
     ("scenarios",  r"scenario|challenge|quest"),
     ("companions", r"companion|follower|\ball(y|ies)\b"),
-    ("perks",      r"perk|power|abilit|skill|talent|\btrait"),
+    ("perks",      r"perk|power|abilit|skill|talent|\btrait|\bstats?\b"),
     ("transport",  r"transport|vehicle|\bships?\b|\bmounts?\b|fleet"),
     ("warehouse",  r"\bbases?\b|warehouse|facilit|housing|propert"),
     ("items",      r"\bitems?\b|equipment|gear|weapon|artifact|purchase|supplies|inventory"),
-    ("origins",    r"origin|background|heritage|\b(race|species|class|rank|branch|division|faction|time|era|location|setting)s?\b"),
+    ("origins",    r"origin|background|heritage|\b(race|species|class|rank|branch|division|faction|time|era|location|setting|identity|identities|region|build|body type)s?\b"),
 ]]
 
 

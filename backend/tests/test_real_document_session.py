@@ -41,7 +41,7 @@ def play(parsed, monkeypatch):
             db.close()
 
     fastapi_app.dependency_overrides[get_db] = _db
-    monkeypatch.setattr("app.api.routes.jump.load_doc_for_engine", lambda _id: parsed)
+    monkeypatch.setattr("app.services.jump_service.load_doc_for_engine", lambda _id: parsed)
     monkeypatch.setattr("app.storage.file_storage.load_parsed_document", lambda _id: parsed)
     db = Session(); db.add(Document(id="gm", name="GM", filepath="x.pdf", status="parsed")); db.commit(); db.close()
 
