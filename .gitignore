@@ -25,6 +25,7 @@ build/
 # Node
 node_modules/
 frontend/dist/
+frontend/package-lock.json
 
 # OS
 .DS_Store

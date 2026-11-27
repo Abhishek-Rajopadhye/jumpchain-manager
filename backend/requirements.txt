@@ -3,37 +3,37 @@
 # are newer minimums.
 
 # ─── Web framework ────────────────────────────────────────────────────────────
-fastapi>=0.161,<1
-uvicorn[standard]>=0.54,<1
-python-multipart>=0.0.32
+fastapi
+uvicorn[standard]
+python-multipart
 
 # ─── Data validation ──────────────────────────────────────────────────────────
-pydantic>=2.14,<3
-pydantic-settings>=2.16,<3
+pydantic
+pydantic-settings
 
 # ─── Database ─────────────────────────────────────────────────────────────────
-sqlalchemy>=2.1.6,<2.2
-alembic>=1.20,<2
+sqlalchemy
+alembic
 
 # ─── Task queue / caching ─────────────────────────────────────────────────────
-celery[redis]>=5.6,<6
-redis>=6.4,<7
+celery[redis]
+redis
 
 # ─── Vector store client ──────────────────────────────────────────────────────
 # Thin HTTP client only (no native hnswlib build). The version MUST match the server image
 # tag in docker-compose.yml (chromadb/chroma:1.5.9).
-chromadb-client==1.5.9
+chromadb-client
 
 # ─── Gemini (chat, vision, embeddings) ──────────────────────────────────────────
-google-genai>=3.1,<4
+google-genai
 
 # ─── HTTP client ──────────────────────────────────────────────────────────────
-httpx>=0.28,<1
+httpx
 
 # ─── PDF parsing ──────────────────────────────────────────────────────────────
-pymupdf>=2.0,<3          # PyMuPDFParser: primary text-native parser
-pytesseract>=0.3.10,<1   # TesseractParser: OCR for scanned PDFs (needs the tesseract binary)
-Pillow>=13.0,<14
+pymupdf                  # PyMuPDFParser: primary text-native parser
+pytesseract              # TesseractParser: OCR for scanned PDFs (needs the tesseract binary)
+Pillow
 
 # ─── Testing ──────────────────────────────────────────────────────────────────
-pytest>=9.1,<10
+pytest
